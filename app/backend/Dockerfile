@@ -5,7 +5,8 @@ FROM node:22-alpine AS frontend-build
 
 WORKDIR /frontend
 COPY app/frontend/package.json app/frontend/package-lock.json* ./
-RUN npm ci
+# --legacy-peer-deps needed because @azure/msal-react has loose peer deps on React 19
+RUN npm ci --legacy-peer-deps
 
 COPY app/frontend/ ./
 RUN npm run build

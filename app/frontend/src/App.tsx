@@ -1,32 +1,28 @@
 import { useEffect, useState } from "react";
+import { PublicClientApplication } from "@azure/msal-browser";
+import { MsalProvider } from "@azure/msal-react";
 import { FluentProvider, Spinner, Text, tokens, webLightTheme } from "@fluentui/react-components";
 import { getConfig, setTokenProvider } from "./api/api";
 import type { FrontendConfig } from "./api/models";
+import { buildLoginRequest, buildMsalConfig } from "./auth/msalConfig";
+import { LoginButton } from "./components/LoginButton";
 import { Chat } from "./pages/Chat";
-
-// MSAL imports are loaded lazily — only when authentication is enabled.
-// This avoids bundling the MSAL library when it's not needed.
-let _MsalProvider: React.ComponentType<{ instance: unknown; children: React.ReactNode }> | null = null;
-let _PublicClientApplication: unknown = null;
 
 export default function App() {
   const [config, setConfig] = useState<FrontendConfig | null>(null);
-  const [msalInstance, setMsalInstance] = useState<unknown>(null);
+  const [msalInstance, setMsalInstance] = useState<PublicClientApplication | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    getConfig()
-      .then(async (cfg) => {
-        setConfig(cfg);
+    (async () => {
+      try {
+        // Fetch /config first — feature flags determine whether to init MSAL
+        const cfg = await getConfig();
 
+        // Also fetch /auth_setup to get the MSAL scope (only matters when auth is on)
         if (cfg.use_authentication && cfg.azure_client_app_id && cfg.azure_tenant_id) {
-          // Dynamically import MSAL only when auth is enabled
-          const { PublicClientApplication } = await import("@azure/msal-browser");
-          const { MsalProvider, useMsal } = await import("@azure/msal-react");
-          const { buildMsalConfig, buildLoginRequest } = await import("./auth/msalConfig");
-
-          _MsalProvider = MsalProvider as typeof _MsalProvider;
-          _PublicClientApplication = PublicClientApplication;
+          const authSetup = await fetch("/auth_setup").then((r) => r.json());
+          cfg.scope = authSetup.scope ?? "";
 
           const pca = new PublicClientApplication(
             buildMsalConfig(cfg.azure_client_app_id, cfg.azure_tenant_id)
@@ -34,12 +30,11 @@ export default function App() {
           await pca.initialize();
           setMsalInstance(pca);
 
-          // Wire the token provider so API calls include the Bearer token
           const loginRequest = buildLoginRequest(cfg.scope ?? "");
           setTokenProvider(async () => {
+            const accounts = pca.getAllAccounts();
+            if (!accounts.length) return null;
             try {
-              const accounts = pca.getAllAccounts();
-              if (accounts.length === 0) return null;
               const result = await pca.acquireTokenSilent({
                 ...loginRequest,
                 account: accounts[0],
@@ -50,13 +45,15 @@ export default function App() {
             }
           });
         }
-      })
-      .catch((err: unknown) =>
-        setError(err instanceof Error ? err.message : "Failed to connect to backend")
-      );
+
+        setConfig(cfg);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to connect to backend");
+      }
+    })();
   }, []);
 
-  const content = (
+  const body = (
     <FluentProvider theme={webLightTheme} style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
       {/* Header */}
       <div
@@ -83,9 +80,9 @@ export default function App() {
             </Text>
           )}
         </div>
-        {/* Login button rendered when auth is enabled and MSAL is ready */}
-        {config?.use_authentication && msalInstance && _MsalProvider && (
-          <AuthButton scope={config.scope ?? ""} />
+        {/* Login button — only rendered when auth is enabled and MSAL is ready */}
+        {config?.use_authentication && msalInstance && (
+          <LoginButton scope={config.scope ?? ""} />
         )}
       </div>
 
@@ -106,16 +103,9 @@ export default function App() {
     </FluentProvider>
   );
 
-  // Wrap in MsalProvider only when auth is active
-  if (config?.use_authentication && msalInstance && _MsalProvider) {
-    const Provider = _MsalProvider;
-    return <Provider instance={msalInstance}>{content}</Provider>;
+  // Wrap in MsalProvider only when authentication is active
+  if (config?.use_authentication && msalInstance) {
+    return <MsalProvider instance={msalInstance}>{body}</MsalProvider>;
   }
-  return content;
-}
-
-// Lazy component so useMsal() only runs inside MsalProvider
-function AuthButton({ scope }: { scope: string }) {
-  const { LoginButton } = require("./components/LoginButton");
-  return <LoginButton scope={scope} />;
+  return body;
 }

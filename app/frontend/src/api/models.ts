@@ -49,6 +49,8 @@ export interface FrontendConfig {
   use_language_picker: boolean;
   azure_client_app_id: string;
   azure_tenant_id: string;
+  // Populated from /auth_setup when use_authentication=true
+  scope?: string;
 }
 
 // UI-layer message (richer than the API Message)
