@@ -22,12 +22,14 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy pyproject.toml AND source together so pip install . can read both.
-# Deps are the outer layer — only rebuilt when pyproject.toml changes.
-COPY pyproject.toml ./
-COPY app/backend/ ./
+# Install Python dependencies first (separate layer = cached unless requirements.txt changes)
+# Uses requirements.txt instead of pip install . to avoid setuptools needing the
+# app/backend/ directory structure relative to pyproject.toml.
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
 
-RUN pip install --no-cache-dir ".[cosmos,speech]"
+# Copy backend source after deps are cached
+COPY app/backend/ ./
 
 # Copy the React build from Stage 1 into the static folder FastAPI serves
 COPY --from=frontend-build /frontend/dist/ ./static/
