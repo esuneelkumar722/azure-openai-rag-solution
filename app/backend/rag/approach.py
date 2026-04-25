@@ -44,11 +44,13 @@ class RAGApproach:
         search_client: SearchClient,
         openai_client: AsyncAzureOpenAI,
         settings: Settings,
+        user_id: str = "",
     ) -> None:
         self._retriever = Retriever(search_client, openai_client, settings)
         self._query_rewriter = QueryRewriter(openai_client, settings)
         self._openai = openai_client
         self._settings = settings
+        self._user_id = user_id
         self._jinja_env = Environment(
             loader=FileSystemLoader(str(_PROMPTS_DIR)),
             autoescape=select_autoescape(),
@@ -83,8 +85,10 @@ class RAGApproach:
             # Emit thoughts before the response starts — frontend shows these in the analysis panel
             yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
 
-            # --- Step 2: Retrieve ---
-            search_results: list[SearchResult] = await self._retriever.search(query, overrides)
+            # --- Step 2: Retrieve (passes user_id for ACL filtering when enforce_access_control=true) ---
+            search_results: list[SearchResult] = await self._retriever.search(
+                query, overrides, user_id=self._user_id
+            )
             logger.info("Retrieved %d chunks for query: %s", len(search_results), query[:80])
 
             thoughts_with_sources = thoughts + [

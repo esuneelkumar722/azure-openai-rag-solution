@@ -20,7 +20,9 @@ class Retriever:
         self._openai = openai_client
         self._settings = settings
 
-    async def search(self, query: str, overrides: RAGOverrides) -> list[SearchResult]:
+    async def search(
+        self, query: str, overrides: RAGOverrides, user_id: str = ""
+    ) -> list[SearchResult]:
         use_vectors = overrides.retrieval_mode in ("hybrid", "vectors")
         use_text = overrides.retrieval_mode in ("hybrid", "text")
         use_semantic = (
@@ -35,7 +37,6 @@ class Retriever:
             vector_queries.append(
                 VectorizedQuery(
                     vector=embedding,
-                    # Over-fetch so the semantic ranker has more candidates to re-rank
                     k_nearest_neighbors=overrides.top_k * 2,
                     fields=IndexFields.EMBEDDING,
                 )
@@ -57,6 +58,12 @@ class Retriever:
         if use_semantic and self._settings.use_semantic_ranker:
             params["query_type"] = QueryType.SEMANTIC
             params["semantic_configuration_name"] = "default"
+
+        # ACL filter: when enforce_access_control is on, a user sees only:
+        #   (a) their own uploaded documents (user_id matches), OR
+        #   (b) shared/org documents (user_id is empty string)
+        if self._settings.enforce_access_control and user_id:
+            params["filter"] = f"user_id eq '{user_id}' or user_id eq ''"
 
         results: list[SearchResult] = []
         response = await self._search.search(**params)

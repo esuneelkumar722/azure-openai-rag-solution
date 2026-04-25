@@ -4,13 +4,15 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from api.auth import router as auth_router
 from api.chat import router as chat_router
 from api.config_endpoint import router as config_router
 from api.content import router as content_router
 from api.health import router as health_router
+from api.history import router as history_router
+from api.upload import router as upload_router
 from core.azure_clients import lifespan
 
-# The React build is copied here by the Dockerfile (multi-stage build)
 _STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -22,7 +24,6 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Allow Vite dev server to call the API during local development
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173"],
@@ -31,14 +32,17 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # API routes must be registered before the static files mount
+    # API routes — must all be registered before the static files mount
     app.include_router(health_router)
     app.include_router(config_router)
+    app.include_router(auth_router)
     app.include_router(chat_router)
     app.include_router(content_router)
+    app.include_router(upload_router)
+    app.include_router(history_router)
 
     # Serve the React build in production (Docker).
-    # html=True means unknown paths return index.html → React Router handles them.
+    # html=True → unknown paths return index.html so React Router handles client-side routing.
     if _STATIC_DIR.exists():
         app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True), name="frontend")
 

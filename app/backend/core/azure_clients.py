@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from azure.identity.aio import DefaultAzureCredential
 from azure.search.documents.aio import SearchClient
+from azure.search.documents.indexes.aio import SearchIndexClient
 from azure.storage.blob.aio import BlobServiceClient
 from fastapi import FastAPI
 from openai import AsyncAzureOpenAI
@@ -44,6 +45,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Telemetry must be configured before any requests are handled
     _setup_telemetry(app)
 
+    # Auth helper — only initialised when authentication is enabled to avoid
+    # making a network call to Entra ID when the feature is off.
+    if settings.use_authentication:
+        from core.authentication import AuthHelper
+        app.state.auth_helper = AuthHelper(
+            tenant_id=settings.azure_tenant_id,
+            server_app_id=settings.azure_server_app_id,
+        )
+
     credential = DefaultAzureCredential()
 
     # Async token provider for Azure OpenAI — explicit so it's easy to understand
@@ -65,14 +75,32 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         credential=credential,
     )
 
+    app.state.index_client = SearchIndexClient(
+        endpoint=settings.azure_search_endpoint,
+        credential=credential,
+    )
+
     app.state.blob_client = BlobServiceClient(
         account_url=f"https://{settings.azure_storage_account}.blob.core.windows.net",
         credential=credential,
     )
 
+    # Cosmos DB conversation store — only created when feature flag is on
+    if settings.use_chat_history_cosmos and settings.azure_cosmos_account:
+        from chat_history.cosmos import CosmosConversationStore
+        app.state.conversation_store = CosmosConversationStore(
+            account_name=settings.azure_cosmos_account,
+            database=settings.azure_cosmos_database,
+            container=settings.azure_cosmos_container,
+            credential=credential,
+        )
+    else:
+        app.state.conversation_store = None
+
     yield
 
     # Graceful shutdown — close all async clients
     await app.state.search_client.close()
+    await app.state.index_client.close()
     await app.state.blob_client.close()
     await credential.close()

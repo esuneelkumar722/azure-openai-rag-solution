@@ -109,6 +109,27 @@ module "cosmos" {
   tags                = local.tags
 }
 
+# Cosmos DB data-plane RBAC — "Cosmos DB Built-in Data Contributor" is a
+# Cosmos-specific role assigned via its own API (not Azure RBAC).
+# This allows the managed identity (and developer) to read/write conversation history.
+resource "azurerm_cosmosdb_sql_role_assignment" "mi_cosmos" {
+  count               = var.use_chat_history_cosmos ? 1 : 0
+  resource_group_name = azurerm_resource_group.main.name
+  account_name        = module.cosmos[0].cosmos_account_name
+  role_definition_id  = "${module.cosmos[0].cosmos_account_id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
+  principal_id        = local.mi_principal_id
+  scope               = module.cosmos[0].cosmos_account_id
+}
+
+resource "azurerm_cosmosdb_sql_role_assignment" "dev_cosmos" {
+  count               = var.use_chat_history_cosmos && local.assign_to_user ? 1 : 0
+  resource_group_name = azurerm_resource_group.main.name
+  account_name        = module.cosmos[0].cosmos_account_name
+  role_definition_id  = "${module.cosmos[0].cosmos_account_id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
+  principal_id        = var.user_object_id
+  scope               = module.cosmos[0].cosmos_account_id
+}
+
 # ============================================================
 # RBAC — Role assignments for the Container App managed identity
 # ============================================================

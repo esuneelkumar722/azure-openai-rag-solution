@@ -1,5 +1,19 @@
 import type { ChatRequest, Citation, FrontendConfig, StreamChunk, ThoughtStep } from "./models";
 
+// Auth token provider — set by App.tsx when authentication is enabled.
+// This indirection avoids circular imports and lets the MSAL instance live in the React tree.
+let _getToken: (() => Promise<string | null>) | null = null;
+
+export function setTokenProvider(fn: () => Promise<string | null>): void {
+  _getToken = fn;
+}
+
+async function _authHeaders(): Promise<Record<string, string>> {
+  if (!_getToken) return {};
+  const token = await _getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 export async function getConfig(): Promise<FrontendConfig> {
   const res = await fetch("/config");
   if (!res.ok) throw new Error("Failed to load app configuration");
@@ -14,9 +28,11 @@ export interface StreamCallbacks {
 }
 
 export async function chatStream(request: ChatRequest, callbacks: StreamCallbacks): Promise<void> {
+  const authHeaders = await _authHeaders();
+
   const res = await fetch("/chat/stream", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify(request),
   });
 
@@ -35,7 +51,6 @@ export async function chatStream(request: ChatRequest, callbacks: StreamCallback
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
-      // Keep the last (potentially incomplete) line in the buffer
       buffer = lines.pop() ?? "";
 
       for (const line of lines) {
@@ -64,4 +79,17 @@ export async function chatStream(request: ChatRequest, callbacks: StreamCallback
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function uploadDocument(file: File): Promise<{ filename: string; chunks_indexed: number }> {
+  const authHeaders = await _authHeaders();
+  const form = new FormData();
+  form.append("file", file);
+
+  const res = await fetch("/upload", { method: "POST", headers: authHeaders, body: form });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(detail.detail ?? "Upload failed");
+  }
+  return res.json();
 }
