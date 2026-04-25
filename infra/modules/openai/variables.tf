@@ -1,0 +1,10 @@
+variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "openai_account_name" { type = string }
+variable "chat_model" { type = string }
+variable "chat_model_version" { type = string }
+variable "chat_capacity" { type = number }
+variable "embedding_model" { type = string }
+variable "embedding_model_version" { type = string }
+variable "embedding_capacity" { type = number }
+variable "tags" { type = map(string) }

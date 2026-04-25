@@ -1,0 +1,38 @@
+output "resource_group_name" {
+  value = azurerm_resource_group.main.name
+}
+
+output "app_url" {
+  value       = module.container_apps.app_url
+  description = "Public URL of the deployed application."
+}
+
+output "openai_endpoint" {
+  value = module.openai.endpoint
+}
+
+output "search_endpoint" {
+  value = module.search.endpoint
+}
+
+output "storage_account_name" {
+  value = module.storage.storage_account_name
+}
+
+output "document_intelligence_endpoint" {
+  value = module.document_intelligence.endpoint
+}
+
+output "container_registry_server" {
+  value = module.container_registry.login_server
+}
+
+output "managed_identity_client_id" {
+  value       = module.container_apps.managed_identity_client_id
+  description = "Set as AZURE_CLIENT_ID in your local .env to use managed identity via DefaultAzureCredential."
+}
+
+output "app_insights_connection_string" {
+  value     = module.monitoring.app_insights_connection_string
+  sensitive = true
+}

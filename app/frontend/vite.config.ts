@@ -1,0 +1,18 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  build: {
+    outDir: "dist",
+  },
+  server: {
+    // During local dev, proxy API calls to the FastAPI backend
+    proxy: {
+      "/chat": "http://localhost:8000",
+      "/config": "http://localhost:8000",
+      "/health": "http://localhost:8000",
+      "/content": "http://localhost:8000",
+    },
+  },
+});

@@ -1,0 +1,10 @@
+Given the conversation history and a follow-up question, rephrase the follow-up as a standalone search query.
+Output ONLY the rephrased query — no explanation, no extra text, no punctuation at the end.
+
+Conversation history:
+{% for message in history %}
+{{ message.role | upper }}: {{ message.content }}
+{% endfor %}
+
+Follow-up question: {{ question }}
+Rephrased search query:

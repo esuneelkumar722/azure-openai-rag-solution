@@ -1,0 +1,20 @@
+from dataclasses import dataclass, field
+
+
+@dataclass
+class DocumentPage:
+    """A single page extracted from a document by Document Intelligence."""
+    page_number: int
+    content: str  # plain text + tables converted to pipe-delimited text
+
+
+@dataclass
+class DocumentChunk:
+    """A chunk ready to be embedded and indexed into Azure AI Search."""
+    id: str           # "{doc_id}-chunk-{n}" — stable, deterministic
+    content: str
+    title: str        # original filename — shown in citations
+    source_url: str   # blob URL — used by frontend "view source" link
+    page_number: int
+    embedding: list[float] = field(default_factory=list)
+    user_id: str = ""  # empty string = shared/org document; set when auth is enabled

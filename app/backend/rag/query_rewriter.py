@@ -1,0 +1,41 @@
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from openai import AsyncAzureOpenAI
+
+from core.config import Settings
+from models.chat import Message
+
+_PROMPTS_DIR = Path(__file__).parent / "prompts"
+
+
+class QueryRewriter:
+    """Rewrites a follow-up question into a standalone search query using conversation history."""
+
+    def __init__(self, openai_client: AsyncAzureOpenAI, settings: Settings) -> None:
+        self._openai = openai_client
+        self._settings = settings
+        self._env = Environment(
+            loader=FileSystemLoader(str(_PROMPTS_DIR)),
+            autoescape=select_autoescape(),
+        )
+
+    async def rewrite(self, messages: list[Message]) -> str:
+        # Single-turn: nothing to rewrite
+        if len(messages) <= 1:
+            return messages[-1].content
+
+        history = messages[:-1]
+        question = messages[-1].content
+
+        template = self._env.get_template("query_rewrite.jinja2")
+        prompt = template.render(history=history, question=question)
+
+        response = await self._openai.chat.completions.create(
+            model=self._settings.azure_openai_chat_deployment,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0,
+            max_tokens=150,
+        )
+
+        return response.choices[0].message.content.strip()

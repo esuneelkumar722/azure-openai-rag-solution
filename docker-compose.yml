@@ -1,0 +1,23 @@
+# docker-compose.yml — for local end-to-end testing of the built image.
+#
+# This runs the exact same Docker image that will be deployed to Azure Container Apps.
+# For day-to-day development, run the frontend and backend separately:
+#   cd app/backend && uvicorn main:app --reload
+#   cd app/frontend && npm run dev
+#
+# Usage:
+#   docker compose up --build
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: app/backend/Dockerfile
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # Override AZURE_CLIENT_ID with the managed identity client ID from Terraform outputs.
+      # Leave empty to fall back to az login credentials (DefaultAzureCredential).
+      - AZURE_CLIENT_ID=${AZURE_CLIENT_ID:-}

@@ -1,0 +1,90 @@
+variable "location" {
+  type        = string
+  default     = "eastus2"
+  description = "Azure region for all resources."
+}
+
+variable "search_location" {
+  type        = string
+  default     = "eastus"
+  description = "Azure region for AI Search. Can differ from location when the primary region has no Standard tier capacity."
+}
+
+variable "environment" {
+  type        = string
+  default     = "dev"
+  description = "Deployment environment. Affects resource naming."
+  validation {
+    condition     = contains(["dev", "prod"], var.environment)
+    error_message = "Must be 'dev' or 'prod'."
+  }
+}
+
+variable "project_name" {
+  type        = string
+  default     = "aoairag"
+  description = "Short project name used in resource naming. Lowercase, no dashes (Storage/ACR naming rules)."
+}
+
+variable "user_object_id" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+    Azure AD object ID of your personal user account.
+    When set, assigns the same RBAC roles as the Container App so you can
+    run prepdocs.py locally using 'az login' without additional manual setup.
+    Find yours with: az ad signed-in-user show --query id -o tsv
+  EOT
+}
+
+# --- Azure OpenAI ---
+variable "openai_chat_model" {
+  type        = string
+  default     = "gpt-4o"
+  description = "Chat model name. Change here when GPT-4o retires (Sept 2026) — updates both the deployment and the app env var."
+}
+
+variable "openai_chat_model_version" {
+  type    = string
+  default = "2024-11-20"
+}
+
+variable "openai_chat_capacity" {
+  type        = number
+  default     = 10
+  description = "Chat model capacity in thousands of TPM. 10 = 10,000 TPM."
+}
+
+variable "openai_embedding_model" {
+  type    = string
+  default = "text-embedding-3-large"
+}
+
+variable "openai_embedding_model_version" {
+  type    = string
+  default = "1"
+}
+
+variable "openai_embedding_capacity" {
+  type        = number
+  default     = 30
+  description = "Embedding model capacity in thousands of TPM. 30 = 30,000 TPM."
+}
+
+# --- Azure AI Search ---
+variable "search_sku" {
+  type        = string
+  default     = "standard"
+  description = "AI Search SKU. Must be 'standard' or higher — semantic ranker requires Standard+."
+}
+
+# --- Container App resource allocation ---
+variable "container_cpu" {
+  type    = number
+  default = 0.5
+}
+
+variable "container_memory" {
+  type    = string
+  default = "1Gi"
+}

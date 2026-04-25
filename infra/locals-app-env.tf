@@ -1,0 +1,54 @@
+# Maps Terraform module outputs → Container App environment variable names.
+# These must stay in sync with the variable names in core/config.py.
+locals {
+  app_env_vars = {
+    # Azure OpenAI
+    AZURE_OPENAI_ENDPOINT              = module.openai.endpoint
+    AZURE_OPENAI_CHAT_DEPLOYMENT       = var.openai_chat_model
+    AZURE_OPENAI_CHAT_MODEL            = var.openai_chat_model
+    AZURE_OPENAI_EMBEDDING_DEPLOYMENT  = var.openai_embedding_model
+    AZURE_OPENAI_EMBEDDING_MODEL       = var.openai_embedding_model
+    AZURE_OPENAI_API_VERSION           = "2024-12-01-preview"
+
+    # Azure AI Search
+    AZURE_SEARCH_ENDPOINT    = module.search.endpoint
+    AZURE_SEARCH_INDEX_NAME  = "documents"
+
+    # Azure Blob Storage
+    AZURE_STORAGE_ACCOUNT           = module.storage.storage_account_name
+    AZURE_STORAGE_CONTAINER         = "documents"
+    AZURE_STORAGE_IMAGES_CONTAINER  = "document-images"
+
+    # Azure Document Intelligence
+    AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT = module.document_intelligence.endpoint
+
+    # Azure Application Insights
+    APPLICATIONINSIGHTS_CONNECTION_STRING = module.monitoring.app_insights_connection_string
+
+    # Cosmos DB (only meaningful when use_chat_history_cosmos = true)
+    # try() returns "" when the module has count=0 and the output doesn't exist
+    AZURE_COSMOS_ACCOUNT    = try(module.cosmos[0].cosmos_account_name, "")
+    AZURE_COSMOS_DATABASE   = "chathistory"
+    AZURE_COSMOS_CONTAINER  = "conversations"
+
+    # Authentication (only meaningful when use_authentication = true)
+    AZURE_CLIENT_APP_ID  = var.azure_client_app_id
+    AZURE_SERVER_APP_ID  = var.azure_server_app_id
+    AZURE_TENANT_ID      = var.azure_tenant_id
+
+    # Feature Flags
+    USE_VECTORS                   = tostring(var.use_vectors)
+    USE_SEMANTIC_RANKER           = tostring(var.use_semantic_ranker)
+    USE_QUERY_REWRITING           = tostring(var.use_query_rewriting)
+    USE_MULTIMODAL                = tostring(var.use_multimodal)
+    USE_SPEECH_INPUT              = tostring(var.use_speech_input)
+    USE_SPEECH_OUTPUT             = tostring(var.use_speech_output)
+    USE_CHAT_HISTORY_COSMOS       = tostring(var.use_chat_history_cosmos)
+    USE_USER_UPLOAD               = tostring(var.use_user_upload)
+    USE_AUTHENTICATION            = tostring(var.use_authentication)
+    ENFORCE_ACCESS_CONTROL        = tostring(var.enforce_access_control)
+    ENABLE_UNAUTHENTICATED_ACCESS = tostring(var.enable_unauthenticated_access)
+    USE_APPLICATION_INSIGHTS      = tostring(var.use_application_insights)
+    USE_LANGUAGE_PICKER           = tostring(var.use_language_picker)
+  }
+}
