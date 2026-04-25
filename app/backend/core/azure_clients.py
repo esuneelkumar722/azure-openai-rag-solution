@@ -6,10 +6,9 @@ from azure.identity.aio import DefaultAzureCredential
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.indexes.aio import SearchIndexClient
 from azure.storage.blob.aio import BlobServiceClient
+from core.config import settings
 from fastapi import FastAPI
 from openai import AsyncAzureOpenAI
-
-from core.config import settings
 
 logger = logging.getLogger(__name__)
 

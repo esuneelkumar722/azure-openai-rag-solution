@@ -15,7 +15,6 @@ from uuid import uuid4
 
 from azure.cosmos.aio import CosmosClient
 from azure.identity.aio import DefaultAzureCredential
-
 from models.chat import Message
 
 logger = logging.getLogger(__name__)

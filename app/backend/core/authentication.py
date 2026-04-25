@@ -15,7 +15,6 @@ When USE_AUTHENTICATION=false (default):
 import logging
 from typing import Annotated
 
-import httpx
 import jwt
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer

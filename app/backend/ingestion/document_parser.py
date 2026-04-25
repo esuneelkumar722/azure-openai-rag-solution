@@ -1,6 +1,5 @@
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.ai.documentintelligence.models import AnalyzeDocumentRequest, DocumentTable
-
 from ingestion.models import DocumentPage
 
 

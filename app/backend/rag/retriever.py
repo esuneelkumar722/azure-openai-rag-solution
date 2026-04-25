@@ -1,10 +1,9 @@
 from azure.search.documents.aio import SearchClient
-from azure.search.documents.models import VectorizedQuery, QueryType
-from openai import AsyncAzureOpenAI
-
+from azure.search.documents.models import QueryType, VectorizedQuery
 from core.config import Settings
 from models.chat import RAGOverrides
 from models.search import IndexFields, SearchResult
+from openai import AsyncAzureOpenAI
 
 
 class Retriever:

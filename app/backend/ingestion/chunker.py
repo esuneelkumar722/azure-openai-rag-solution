@@ -1,7 +1,6 @@
 import hashlib
 
 import tiktoken
-
 from ingestion.models import DocumentChunk, DocumentPage
 
 # cl100k_base is the tokenizer used by text-embedding-3-large and text-embedding-3-small

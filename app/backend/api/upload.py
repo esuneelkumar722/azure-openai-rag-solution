@@ -4,12 +4,11 @@ from typing import Annotated
 
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.identity.aio import DefaultAzureCredential
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from pydantic import BaseModel
-
 from core.authentication import get_current_user
 from core.config import settings
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from ingestion.pipeline import IngestionPipeline
+from pydantic import BaseModel
 
 router = APIRouter()
 

@@ -1,9 +1,5 @@
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-
 from api.auth import router as auth_router
 from api.chat import router as chat_router
 from api.config_endpoint import router as config_router
@@ -12,6 +8,9 @@ from api.health import router as health_router
 from api.history import router as history_router
 from api.upload import router as upload_router
 from core.azure_clients import lifespan
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 _STATIC_DIR = Path(__file__).parent / "static"
 

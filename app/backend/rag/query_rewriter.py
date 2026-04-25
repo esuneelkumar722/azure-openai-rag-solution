@@ -1,10 +1,9 @@
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
-from openai import AsyncAzureOpenAI
-
 from core.config import Settings
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 from models.chat import Message
+from openai import AsyncAzureOpenAI
 
 _PROMPTS_DIR = Path(__file__).parent / "prompts"
 

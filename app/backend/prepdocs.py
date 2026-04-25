@@ -21,11 +21,10 @@ from azure.identity.aio import DefaultAzureCredential
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.indexes.aio import SearchIndexClient
 from azure.storage.blob.aio import BlobServiceClient
-from dotenv import load_dotenv
-from openai import AsyncAzureOpenAI
-
 from core.config import settings
+from dotenv import load_dotenv
 from ingestion.pipeline import IngestionPipeline
+from openai import AsyncAzureOpenAI
 
 logging.basicConfig(
     level=logging.INFO,

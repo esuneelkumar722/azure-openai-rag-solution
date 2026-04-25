@@ -5,15 +5,13 @@ Tests verify the NDJSON streaming contract and error handling.
 """
 
 import json
-from collections.abc import AsyncGenerator
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from core.config import Settings
 from httpx import ASGITransport, AsyncClient
 
 from app import create_app
-from core.config import Settings
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -120,8 +118,8 @@ async def test_chat_stream_emits_thoughts_then_delta_then_citations(client):
     payload = {"messages": [{"role": "user", "content": "What are the health benefits?"}]}
     response = await client.post("/chat/stream", json=payload)
 
-    lines = [l for l in response.text.strip().split("\n") if l.strip()]
-    chunk_types = [json.loads(l)["type"] for l in lines]
+    lines = [line for line in response.text.strip().split("\n") if line.strip()]
+    chunk_types = [json.loads(line)["type"] for line in lines]
 
     assert "thoughts" in chunk_types
     assert "delta" in chunk_types
@@ -141,8 +139,8 @@ async def test_chat_stream_citations_contain_source_url(client):
     payload = {"messages": [{"role": "user", "content": "Tell me about benefits."}]}
     response = await client.post("/chat/stream", json=payload)
 
-    lines = [l for l in response.text.strip().split("\n") if l.strip()]
-    citations_line = next((l for l in lines if json.loads(l)["type"] == "citations"), None)
+    lines = [line for line in response.text.strip().split("\n") if line.strip()]
+    citations_line = next((line for line in lines if json.loads(line)["type"] == "citations"), None)
     assert citations_line is not None
 
     citations = json.loads(citations_line)["citations"]

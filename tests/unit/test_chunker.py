@@ -1,6 +1,5 @@
-import pytest
 
-from ingestion.chunker import MAX_CHUNK_TOKENS, OVERLAP_TOKENS, _ENCODING, chunk_pages
+from ingestion.chunker import _ENCODING, MAX_CHUNK_TOKENS, OVERLAP_TOKENS, chunk_pages
 from ingestion.models import DocumentPage
 
 

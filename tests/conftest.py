@@ -1,6 +1,4 @@
 import pytest
-from fastapi.testclient import TestClient
-
 
 # Minimal required env vars for Settings to instantiate in tests
 _REQUIRED_ENV = {

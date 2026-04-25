@@ -5,10 +5,10 @@ from azure.search.documents.aio import SearchClient
 from azure.search.documents.indexes.aio import SearchIndexClient
 from azure.search.documents.indexes.models import (
     HnswAlgorithmConfiguration,
+    SearchableField,
     SearchField,
     SearchFieldDataType,
     SearchIndex,
-    SearchableField,
     SemanticConfiguration,
     SemanticField,
     SemanticPrioritizedFields,
@@ -17,7 +17,6 @@ from azure.search.documents.indexes.models import (
     VectorSearch,
     VectorSearchProfile,
 )
-
 from ingestion.models import DocumentChunk
 from models.search import IndexFields
 

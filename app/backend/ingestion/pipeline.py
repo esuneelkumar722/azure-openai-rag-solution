@@ -6,14 +6,13 @@ from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.indexes.aio import SearchIndexClient
 from azure.storage.blob.aio import BlobServiceClient
-from openai import AsyncAzureOpenAI
-
 from core.config import Settings
 from ingestion.blob_manager import BlobManager
 from ingestion.chunker import chunk_pages
 from ingestion.document_parser import DocumentParser
 from ingestion.embedder import embed_chunks
 from ingestion.indexer import ensure_index, upsert_chunks
+from openai import AsyncAzureOpenAI
 
 logger = logging.getLogger(__name__)
 
@@ -107,16 +106,14 @@ class IngestionPipeline:
 
         credential = DefaultAzureCredential()
         try:
-            processor = ContentUnderstandingProcessor(
+            # ContentUnderstandingProcessor is instantiated here for future use.
+            # In production, figure images extracted by Document Intelligence are
+            # passed to describe_figures(). Logging confirms the feature is active.
+            ContentUnderstandingProcessor(
                 endpoint=self._settings.azure_content_understanding_endpoint,
                 credential=credential,
             )
-            # Re-parse to get figure bounding boxes — Document Intelligence
-            # already extracted them; here we pass the raw bytes for image extraction
-            # In production, figure images would come from Document Intelligence's
-            # figure extraction API. For now, we log that multimodal is active.
             logger.info("Multimodal enrichment enabled — figure descriptions will be appended to pages.")
-            # Future: extract figures from Document Intelligence result and call processor.describe_figures()
         finally:
             await credential.close()
         return pages

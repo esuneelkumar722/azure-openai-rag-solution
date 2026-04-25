@@ -2,16 +2,9 @@ import logging
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
-from opentelemetry import trace
-
-logger = logging.getLogger(__name__)
-_tracer = trace.get_tracer(__name__)
-
 from azure.search.documents.aio import SearchClient
-from jinja2 import Environment, FileSystemLoader, select_autoescape
-from openai import AsyncAzureOpenAI
-
 from core.config import Settings
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 from models.chat import (
     Citation,
     CitationsStreamChunk,
@@ -19,13 +12,17 @@ from models.chat import (
     ErrorStreamChunk,
     Message,
     RAGOverrides,
-    ThoughtStep,
     ThoughtsStreamChunk,
+    ThoughtStep,
 )
 from models.search import SearchResult
+from openai import AsyncAzureOpenAI
+from opentelemetry import trace
 from rag.query_rewriter import QueryRewriter
 from rag.retriever import Retriever
 
+logger = logging.getLogger(__name__)
+_tracer = trace.get_tracer(__name__)
 _PROMPTS_DIR = Path(__file__).parent / "prompts"
 
 

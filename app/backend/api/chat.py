@@ -1,9 +1,8 @@
 from typing import Annotated
 
+from core.authentication import get_current_user
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-
-from core.authentication import get_current_user
 from models.chat import ChatRequest
 from rag.approach import RAGApproach
 

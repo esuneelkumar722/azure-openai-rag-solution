@@ -1,9 +1,8 @@
 import asyncio
 import logging
 
-from openai import AsyncAzureOpenAI, RateLimitError
-
 from ingestion.models import DocumentChunk
+from openai import AsyncAzureOpenAI, RateLimitError
 
 logger = logging.getLogger(__name__)
 

@@ -1,10 +1,9 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
-
 from core.authentication import get_current_user
+from fastapi import APIRouter, Depends, HTTPException, Request
 from models.chat import Message
+from pydantic import BaseModel
 
 router = APIRouter(prefix="/history")
 
