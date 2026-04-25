@@ -55,8 +55,8 @@ Thumbs.db
 # Azure CLI
 .azure/
 
-# Docker
-*.dockerignore
+# Docker (root .dockerignore should be committed — it controls ACR build context size)
+app/backend/.dockerignore
 
 # Logs
 *.log

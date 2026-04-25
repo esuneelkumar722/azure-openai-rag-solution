@@ -1,0 +1,36 @@
+# Exclude large directories that are not needed in the Docker build context
+app/frontend/node_modules/
+app/frontend/dist/
+
+# Terraform state and providers (large, not needed)
+infra/.terraform/
+infra/*.tfstate
+infra/*.tfstate.backup
+
+# Python virtual environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Backend static (built by Docker itself)
+app/backend/static/
+
+# Git and CI metadata
+.git/
+.github/
+
+# Local dev files
+.env
+.env.*
+*.log
+
+# Data files (not needed to build the image)
+data/
+
+# Evaluation outputs
+evals/eval_results.jsonl
