@@ -1,5 +1,11 @@
+import logging
 from collections.abc import AsyncGenerator
 from pathlib import Path
+
+from opentelemetry import trace
+
+logger = logging.getLogger(__name__)
+_tracer = trace.get_tracer(__name__)
 
 from azure.search.documents.aio import SearchClient
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -51,6 +57,10 @@ class RAGApproach:
     async def run(
         self, messages: list[Message], overrides: RAGOverrides
     ) -> AsyncGenerator[str, None]:
+        with _tracer.start_as_current_span("rag.run") as span:
+            span.set_attribute("rag.retrieval_mode", overrides.retrieval_mode)
+            span.set_attribute("rag.top_k", overrides.top_k)
+            span.set_attribute("rag.use_semantic_ranker", str(overrides.use_semantic_ranker))
         try:
             thoughts: list[ThoughtStep] = []
 
@@ -75,6 +85,7 @@ class RAGApproach:
 
             # --- Step 2: Retrieve ---
             search_results: list[SearchResult] = await self._retriever.search(query, overrides)
+            logger.info("Retrieved %d chunks for query: %s", len(search_results), query[:80])
 
             thoughts_with_sources = thoughts + [
                 ThoughtStep(

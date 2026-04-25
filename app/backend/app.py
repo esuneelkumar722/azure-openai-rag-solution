@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 
 from api.chat import router as chat_router
 from api.config_endpoint import router as config_router
+from api.content import router as content_router
 from api.health import router as health_router
 from core.azure_clients import lifespan
 
@@ -34,6 +35,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(config_router)
     app.include_router(chat_router)
+    app.include_router(content_router)
 
     # Serve the React build in production (Docker).
     # html=True means unknown paths return index.html → React Router handles them.

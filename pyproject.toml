@@ -60,6 +60,7 @@ where = ["app/backend"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+pythonpath = ["app/backend"]
 
 [tool.ruff]
 line-length = 100

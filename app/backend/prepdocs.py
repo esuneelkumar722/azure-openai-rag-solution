@@ -49,47 +49,48 @@ async def run(file_paths: list[Path], user_id: str) -> None:
         api_version=settings.azure_openai_api_version,
     )
 
-    doc_intel_client = DocumentIntelligenceClient(
-        endpoint=settings.azure_document_intelligence_endpoint,
-        credential=credential,
-    )
-
-    blob_client = BlobServiceClient(
-        account_url=f"https://{settings.azure_storage_account}.blob.core.windows.net",
-        credential=credential,
-    )
-
-    search_client = SearchClient(
-        endpoint=settings.azure_search_endpoint,
-        index_name=settings.azure_search_index_name,
-        credential=credential,
-    )
-
-    index_client = SearchIndexClient(
-        endpoint=settings.azure_search_endpoint,
-        credential=credential,
-    )
-
-    pipeline = IngestionPipeline(
-        blob_client=blob_client,
-        doc_intel_client=doc_intel_client,
-        openai_client=openai_client,
-        search_client=search_client,
-        index_client=index_client,
-        settings=settings,
-    )
-
     total_chunks = 0
     failed: list[str] = []
 
-    for path in file_paths:
-        try:
-            chunks = await pipeline.ingest_file(path, user_id=user_id)
-            total_chunks += chunks
-        except Exception as exc:
-            logger.error("Failed to ingest '%s': %s", path.name, exc)
-            failed.append(path.name)
+    # All Azure SDK clients used as async context managers so connections are
+    # cleanly closed on exit — prevents "Unclosed client session" warnings.
+    async with (
+        DocumentIntelligenceClient(
+            endpoint=settings.azure_document_intelligence_endpoint,
+            credential=credential,
+        ) as doc_intel_client,
+        BlobServiceClient(
+            account_url=f"https://{settings.azure_storage_account}.blob.core.windows.net",
+            credential=credential,
+        ) as blob_client,
+        SearchClient(
+            endpoint=settings.azure_search_endpoint,
+            index_name=settings.azure_search_index_name,
+            credential=credential,
+        ) as search_client,
+        SearchIndexClient(
+            endpoint=settings.azure_search_endpoint,
+            credential=credential,
+        ) as index_client,
+    ):
+        pipeline = IngestionPipeline(
+            blob_client=blob_client,
+            doc_intel_client=doc_intel_client,
+            openai_client=openai_client,
+            search_client=search_client,
+            index_client=index_client,
+            settings=settings,
+        )
 
+        for path in file_paths:
+            try:
+                chunks = await pipeline.ingest_file(path, user_id=user_id)
+                total_chunks += chunks
+            except Exception as exc:
+                logger.error("Failed to ingest '%s': %s", path.name, exc)
+                failed.append(path.name)
+
+    await openai_client.close()
     await credential.close()
 
     logger.info("Done. %d chunks indexed across %d files.", total_chunks, len(file_paths) - len(failed))
