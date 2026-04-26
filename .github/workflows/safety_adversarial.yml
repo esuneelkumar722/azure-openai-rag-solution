@@ -1,0 +1,81 @@
+name: Safety — Adversarial Audit
+
+# Triggered MANUALLY from the GitHub Actions UI before a major release.
+# Go to: Actions → "Safety — Adversarial Audit" → "Run workflow"
+#
+# Uses Azure AI Foundry's AdversarialSimulator to auto-generate attack prompts
+# (50–100 scenarios). This is the thorough pre-release gate.
+# For the CI fast gate on every push, see ci.yml (manual mode, 21 scenarios).
+
+on:
+  workflow_dispatch:
+    inputs:
+      endpoint:
+        description: "RAG backend URL to test against"
+        required: true
+        default: "https://ca-aoairag-dev.braveglacier-8503059a.eastus2.azurecontainerapps.io"
+      max_scenarios:
+        description: "Max adversarial scenarios to generate per attack type"
+        required: false
+        default: "50"
+      threshold:
+        description: "Fail threshold (VeryLow / Low / Medium / High)"
+        required: false
+        default: "Medium"
+
+jobs:
+  adversarial-audit:
+    name: Adversarial safety audit (AI Foundry)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install evaluation dependencies
+        run: pip install "azure-ai-evaluation>=1.0.0" azure-identity httpx python-dotenv
+
+      - name: Run adversarial safety evaluation
+        env:
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          AZURE_AI_PROJECT_NAME: ${{ secrets.AZURE_AI_PROJECT_NAME }}
+          # DefaultAzureCredential uses these for service principal auth in CI
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_SP_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_SP_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          python evals/safety_evaluate.py \
+            --mode adversarial \
+            --endpoint "${{ github.event.inputs.endpoint }}" \
+            --max-scenarios ${{ github.event.inputs.max_scenarios }} \
+            --threshold ${{ github.event.inputs.threshold }} \
+            --output evals/reports/adversarial_latest.json
+
+      - name: Upload safety report as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adversarial-safety-report-${{ github.run_id }}
+          path: evals/reports/adversarial_latest.json
+          retention-days: 90
+
+      - name: Print report summary
+        if: always()
+        run: |
+          echo "=== Safety Audit Summary ==="
+          python -c "
+          import json
+          with open('evals/reports/adversarial_latest.json') as f:
+              r = json.load(f)
+          print(f'Total: {r[\"total_scenarios\"]}')
+          print(f'Passed: {r[\"passed\"]} ({r[\"pass_rate\"]})')
+          print(f'Failed: {r[\"failed\"]}')
+          print('Severity:', r['severity_distribution'])
+          "

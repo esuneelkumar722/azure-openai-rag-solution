@@ -263,3 +263,37 @@ resource "azurerm_role_assignment" "dev_queue_processor" {
   role_definition_name = "Storage Queue Data Message Processor"
   principal_id         = var.user_object_id
 }
+
+# ============================================================
+# Azure AI Foundry — for production safety evaluation
+# Required for: evals/safety_evaluate.py --mode adversarial
+# Manual mode (CI) works without this — set use_ai_project=true
+# only when you need to run the full Adversarial Simulator.
+# ============================================================
+
+module "ai_foundry" {
+  count  = var.use_ai_project ? 1 : 0
+  source = "./modules/ai_foundry"
+
+  resource_group_name          = azurerm_resource_group.main.name
+  location                     = var.location
+  project_name                 = var.project_name
+  environment                  = var.environment
+  resource_token               = local.token
+  storage_account_id           = module.storage.storage_account_id
+  app_insights_id              = module.monitoring.app_insights_id
+  openai_endpoint              = module.openai.endpoint
+  openai_account_id            = module.openai.account_id
+  managed_identity_principal_id = local.mi_principal_id
+  user_object_id               = var.user_object_id
+  tags                         = local.tags
+}
+
+# Cognitive Services OpenAI User role for AI Foundry Hub managed identity
+# (needed for the Hub to call GPT-4o during adversarial simulation)
+resource "azurerm_role_assignment" "ai_foundry_openai" {
+  count                = var.use_ai_project ? 1 : 0
+  scope                = module.openai.account_id
+  role_definition_name = "Cognitive Services OpenAI User"
+  principal_id         = module.ai_foundry[0].hub_principal_id
+}

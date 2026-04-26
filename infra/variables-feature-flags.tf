@@ -74,6 +74,17 @@ variable "use_language_picker" {
   default = false
 }
 
+variable "use_ai_project" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Creates Azure AI Foundry Hub + Project for production safety evaluation.
+    Required for the Adversarial Simulator (evals/safety_evaluate.py --mode adversarial).
+    The manual mode (used in CI) works without this flag.
+    Adds: Key Vault, AI Foundry Hub, AI Foundry Project, OpenAI connection.
+  EOT
+}
+
 variable "use_integrated_vectorization" {
   type    = bool
   default = false

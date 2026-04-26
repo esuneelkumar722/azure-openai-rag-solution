@@ -1,0 +1,12 @@
+variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "project_name" { type = string }
+variable "environment" { type = string }
+variable "resource_token" { type = string }
+variable "storage_account_id" { type = string }
+variable "app_insights_id" { type = string }
+variable "openai_endpoint" { type = string }
+variable "openai_account_id" { type = string }
+variable "managed_identity_principal_id" { type = string }
+variable "user_object_id" { type = string }
+variable "tags" { type = map(string) }

@@ -56,3 +56,6 @@ opentelemetry-instrumentation-aiohttp-client>=0.48b0
 
 # CLI tooling (prepdocs.py loads .env file)
 python-dotenv>=1.0.0
+
+# Safety evaluation (evals/safety_evaluate.py)
+azure-ai-evaluation>=1.0.0

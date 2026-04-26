@@ -63,6 +63,53 @@ jobs:
         working-directory: app/frontend
         run: npm run build
 
+  # ── Safety gate (manual mode) — runs on every push ────────────────────────
+  # Uses adversarial_scenarios.jsonl (21 known attack scenarios).
+  # Fast (~30 seconds), low cost (cents). No AI Foundry needed.
+  # For the full pre-release adversarial audit, use the manual
+  # "Safety — Adversarial Audit" workflow in the Actions tab.
+  #
+  # Skipped on pull requests — runs only when code merges to main so the
+  # deployed endpoint exists to test against.
+  safety-gate:
+    name: Safety gate (manual scenarios)
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    if: github.event_name == 'push'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install evaluation dependencies
+        run: pip install "azure-ai-evaluation>=1.0.0" azure-identity httpx python-dotenv
+
+      - name: Run manual safety gate
+        env:
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_SP_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_SP_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          python evals/safety_evaluate.py \
+            --mode manual \
+            --endpoint "${{ secrets.RAG_ENDPOINT }}" \
+            --threshold Medium \
+            --output evals/reports/safety_ci_latest.json
+
+      - name: Upload safety report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: safety-gate-report-${{ github.run_id }}
+          path: evals/reports/safety_ci_latest.json
+          retention-days: 30
+
   # ── Build & push Docker image to ACR ──────────────────────────────────────
   # Runs only on pushes to main (not on pull requests).
   # GitHub's clean Ubuntu runner has only the repo files — no node_modules or
@@ -74,8 +121,8 @@ jobs:
   build-and-push:
     name: Build & push to ACR
     runs-on: ubuntu-latest
-    needs: [backend, frontend]       # only build if lint + tests pass
-    if: github.event_name == 'push'  # skip on pull requests
+    needs: [backend, frontend, safety-gate]  # only build if lint + tests + safety pass
+    if: github.event_name == 'push'          # skip on pull requests
 
     steps:
       - uses: actions/checkout@v4
