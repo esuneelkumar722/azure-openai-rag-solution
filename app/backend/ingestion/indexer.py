@@ -18,6 +18,7 @@ from azure.search.documents.indexes.models import (
     VectorSearchProfile,
 )
 from ingestion.models import DocumentChunk
+from ingestion.retry import with_retry
 from models.search import IndexFields
 
 logger = logging.getLogger(__name__)
@@ -129,10 +130,45 @@ async def upsert_chunks(
 
     for batch_start in range(0, len(documents), _UPLOAD_BATCH_SIZE):
         batch = documents[batch_start : batch_start + _UPLOAD_BATCH_SIZE]
-        await search_client.merge_or_upload_documents(batch)
+
+        async def _upload(b: list = batch) -> None:
+            await search_client.merge_or_upload_documents(b)
+
+        await with_retry(
+            _upload,
+            operation=f"AI Search upsert chunks {batch_start + 1}–{batch_start + len(batch)}",
+        )
         logger.info(
             "Indexed chunks %d–%d of %d.",
             batch_start + 1,
             batch_start + len(batch),
             len(documents),
         )
+
+
+async def delete_chunks_by_title(search_client: SearchClient, title: str) -> int:
+    """
+    Removes all indexed chunks whose title field matches the given filename.
+    Called when a user deletes an uploaded document.
+    Returns the number of chunks deleted.
+    """
+    # Find all chunk IDs for this document
+    results = search_client.search(
+        search_text="*",
+        filter=f"title eq '{title}'",
+        select=[IndexFields.ID],
+        top=1000,
+    )
+    ids = []
+    async for doc in results:
+        ids.append({IndexFields.ID: doc[IndexFields.ID]})
+
+    if not ids:
+        return 0
+
+    for batch_start in range(0, len(ids), _UPLOAD_BATCH_SIZE):
+        batch = ids[batch_start : batch_start + _UPLOAD_BATCH_SIZE]
+        await search_client.delete_documents(batch)
+
+    logger.info("Deleted %d chunks for document '%s'.", len(ids), title)
+    return len(ids)

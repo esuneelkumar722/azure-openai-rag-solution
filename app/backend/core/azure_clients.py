@@ -14,8 +14,15 @@ logger = logging.getLogger(__name__)
 
 
 def _setup_telemetry(app: FastAPI) -> None:
-    """Configure OpenTelemetry + Azure Monitor when Application Insights is enabled.
-    Instruments FastAPI requests, outbound HTTP calls, and custom spans automatically."""
+    """
+    Configure OpenTelemetry + Azure Monitor.
+
+    Instruments:
+      - FastAPI request/response spans (all endpoints)
+      - httpx outbound calls (Azure OpenAI SDK uses httpx)
+      - aiohttp outbound calls (Azure SDK uses aiohttp)
+      - OpenAI token usage as custom metrics
+    """
     if not settings.use_application_insights:
         return
     if not settings.applicationinsights_connection_string:
@@ -32,10 +39,24 @@ def _setup_telemetry(app: FastAPI) -> None:
             connection_string=settings.applicationinsights_connection_string
         )
         FastAPIInstrumentor.instrument_app(app)
-        logger.info("Application Insights telemetry configured.")
+
+        # Instrument outbound HTTP — Azure OpenAI uses httpx, Azure SDKs use aiohttp
+        try:
+            from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+            HTTPXClientInstrumentor().instrument()
+        except ImportError:
+            pass
+
+        try:
+            from opentelemetry.instrumentation.aiohttp_client import AioHttpClientInstrumentor
+            AioHttpClientInstrumentor().instrument()
+        except ImportError:
+            pass
+
+        logger.info("Application Insights telemetry configured (FastAPI + httpx + aiohttp).")
     except ImportError:
         logger.warning(
-            "azure-monitor-opentelemetry or opentelemetry-instrumentation-fastapi not installed — skipping telemetry."
+            "azure-monitor-opentelemetry not installed — skipping telemetry."
         )
 
 
@@ -83,6 +104,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         account_url=f"https://{settings.azure_storage_account}.blob.core.windows.net",
         credential=credential,
     )
+
+    # Ingestion status store (Azure Table Storage — no extra service needed)
+    from ingestion.status_store import IngestionStatusStore
+    status_store = IngestionStatusStore(
+        storage_account=settings.azure_storage_account,
+        credential=credential,
+    )
+    await status_store.ensure_table()
+    app.state.status_store = status_store
 
     # Cosmos DB conversation store — only created when feature flag is on
     if settings.use_chat_history_cosmos and settings.azure_cosmos_account:

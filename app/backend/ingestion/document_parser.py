@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.ai.documentintelligence.models import AnalyzeDocumentRequest, DocumentTable
 from ingestion.models import DocumentPage
+from ingestion.retry import with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +36,16 @@ class DocumentParser:
         """
         Returns (pages, figures).
         figures is empty when the document has no detected figures.
+        Retries up to 3 times on transient Document Intelligence errors.
         """
-        poller = await self._client.begin_analyze_document(
-            "prebuilt-layout",
-            AnalyzeDocumentRequest(bytes_source=file_bytes),
-        )
-        result = await poller.result()
+        async def _call() -> object:
+            poller = await self._client.begin_analyze_document(
+                "prebuilt-layout",
+                AnalyzeDocumentRequest(bytes_source=file_bytes),
+            )
+            return await poller.result()
+
+        result = await with_retry(_call, operation="Document Intelligence analyze")
 
         # Collect text lines per page
         pages: dict[int, list[str]] = {}

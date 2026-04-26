@@ -64,6 +64,12 @@ async def upload_document(
         else ""
     )
 
+    # Mark as pending immediately so the status endpoint returns something
+    # before ingestion completes (which can take 30–120 seconds for large files).
+    status_store = getattr(request.app.state, "status_store", None)
+    if status_store:
+        await status_store.set_pending(file.filename, user_id=effective_user_id)
+
     # Write to a temp file so the pipeline can read it by path
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(content)
@@ -84,8 +90,8 @@ async def upload_document(
                 search_client=request.app.state.search_client,
                 index_client=request.app.state.index_client,
                 settings=settings,
+                status_store=status_store,
             )
-            # Override the temp filename with the original so blob storage uses the real name
             tmp_path = tmp_path.rename(tmp_path.parent / file.filename)
             chunks = await pipeline.ingest_file(tmp_path, user_id=effective_user_id)
     finally:

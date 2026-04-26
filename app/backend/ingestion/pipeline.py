@@ -13,6 +13,7 @@ from ingestion.document_parser import DocumentParser, FigureMetadata
 from ingestion.embedder import embed_chunks
 from ingestion.indexer import ensure_index, upsert_chunks
 from ingestion.models import DocumentPage
+from ingestion.status_store import IngestionStatusStore
 from openai import AsyncAzureOpenAI
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class IngestionPipeline:
         search_client: SearchClient,
         index_client: SearchIndexClient | None,
         settings: Settings,
+        status_store: IngestionStatusStore | None = None,
     ) -> None:
         self._blob_manager = BlobManager(blob_client, settings.azure_storage_container)
         self._parser = DocumentParser(doc_intel_client)
@@ -47,6 +49,7 @@ class IngestionPipeline:
         self._search_client = search_client
         self._index_client = index_client
         self._settings = settings
+        self._status = status_store  # None when status tracking is not configured
 
     async def ingest_file(self, file_path: Path, user_id: str = "") -> int:
         """
@@ -56,6 +59,17 @@ class IngestionPipeline:
         filename = file_path.name
         logger.info("Starting ingestion for '%s'", filename)
 
+        if self._status:
+            await self._status.set_processing(filename, user_id=user_id)
+
+        try:
+            return await self._ingest(file_path, filename, user_id)
+        except Exception as exc:
+            if self._status:
+                await self._status.set_failed(filename, str(exc), user_id=user_id)
+            raise
+
+    async def _ingest(self, file_path: Path, filename: str, user_id: str) -> int:
         # Step 1 — Upload to blob storage
         file_bytes = file_path.read_bytes()
         source_url = await self._blob_manager.upload(filename, file_bytes)
@@ -94,6 +108,8 @@ class IngestionPipeline:
         await upsert_chunks(self._search_client, chunks)
 
         logger.info("Ingestion complete for '%s': %d chunks indexed.", filename, len(chunks))
+        if self._status:
+            await self._status.set_completed(filename, chunks=len(chunks), user_id=user_id)
         return len(chunks)
 
     async def _enrich_with_figures(

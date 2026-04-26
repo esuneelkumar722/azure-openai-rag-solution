@@ -138,6 +138,8 @@ class RAGApproach:
                 messages=openai_messages,
                 temperature=overrides.temperature,
                 stream=True,
+                # Request token usage in the final stream chunk for App Insights tracking
+                stream_options={"include_usage": True},
             )
 
             full_response = ""
@@ -146,6 +148,18 @@ class RAGApproach:
                     delta = chunk.choices[0].delta.content
                     full_response += delta
                     yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
+
+                # Last chunk carries usage stats — record as custom span attributes
+                if chunk.usage:
+                    span.set_attribute("openai.prompt_tokens", chunk.usage.prompt_tokens)
+                    span.set_attribute("openai.completion_tokens", chunk.usage.completion_tokens)
+                    span.set_attribute("openai.total_tokens", chunk.usage.total_tokens)
+                    logger.info(
+                        "Token usage — prompt: %d, completion: %d, total: %d",
+                        chunk.usage.prompt_tokens,
+                        chunk.usage.completion_tokens,
+                        chunk.usage.total_tokens,
+                    )
 
             # --- Step 6: Emit citations ---
             citations = [

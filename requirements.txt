@@ -44,8 +44,15 @@ azure-cosmos>=4.7.0
 # Event-driven ingestion job — reads BlobCreated events from Storage Queue
 azure-storage-queue>=12.10.0
 
+# Ingestion status tracking (Azure Table Storage — already in Storage Account)
+azure-data-tables>=12.5.0
+
 # Feature: Azure Speech
 azure-cognitiveservices-speech>=1.40.0
+
+# Full OpenTelemetry — httpx (used by OpenAI SDK) + aiohttp (Azure SDKs)
+opentelemetry-instrumentation-httpx>=0.48b0
+opentelemetry-instrumentation-aiohttp-client>=0.48b0
 
 # CLI tooling (prepdocs.py loads .env file)
 python-dotenv>=1.0.0
