@@ -1,0 +1,27 @@
+{
+  // Tell the Python language server (Pylance/Pyright) that app/backend/ is
+  // the root for Python imports. This resolves the red squiggly underlines
+  // on imports like: from api.config_endpoint import router
+  // The code is correct — VS Code just needs to know where to look.
+  "python.analysis.extraPaths": ["app/backend"],
+
+  // Point to the virtual environment if it exists locally
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe",
+
+  // Use ruff as the default Python formatter
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true
+  },
+
+  // Show ruff lint problems inline
+  "ruff.enable": true,
+
+  // TypeScript / frontend settings
+  "[typescript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[typescriptreact]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  }
+}

@@ -41,7 +41,8 @@ app/frontend/dist/
 app/frontend/.vite/
 
 # IDE
-.vscode/settings.json
+# .vscode/settings.json is committed — it configures Python path resolution
+# so VS Code correctly resolves imports from app/backend/ without errors.
 .idea/
 *.suo
 *.ntvs*

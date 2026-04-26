@@ -1,0 +1,13 @@
+{
+  // Pyright/Pylance configuration.
+  // Tells the type checker that app/backend/ is the Python source root,
+  // which makes imports like "from api.config_endpoint import router" resolve
+  // correctly without adding the full path.
+  "include": ["app/backend"],
+  "pythonVersion": "3.12",
+  "venvPath": ".",
+  "venv": ".venv",
+  "reportMissingImports": false,
+  "reportMissingModuleSource": false,
+  "typeCheckingMode": "basic"
+}
