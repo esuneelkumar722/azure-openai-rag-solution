@@ -44,6 +44,9 @@ azure-cosmos>=4.7.0
 # Event-driven ingestion job — reads BlobCreated events from Storage Queue
 azure-storage-queue>=12.10.0
 
+# Ingestion status tracking + user feedback (Table Storage)
+azure-data-tables>=12.5.0
+
 # Ingestion status tracking (Azure Table Storage — already in Storage Account)
 azure-data-tables>=12.5.0
 
