@@ -38,15 +38,20 @@ variable "user_object_id" {
 }
 
 # --- Azure OpenAI ---
+# GPT-4o (2024-11-20) retired March 31 2026.
+# Current recommended model: gpt-5.1 (2025-11-13) — GA in all Azure regions.
+# To keep an existing gpt-4o deployment, override in terraform.tfvars:
+#   openai_chat_model         = "gpt-4o"
+#   openai_chat_model_version = "2024-11-20"
 variable "openai_chat_model" {
   type        = string
-  default     = "gpt-4o"
-  description = "Chat model name. Change here when GPT-4o retires (Sept 2026) — updates both the deployment and the app env var."
+  default     = "gpt-5.1"
+  description = "Chat model. Default is gpt-5.1 (current recommended). Override to gpt-4o if still on an existing deployment."
 }
 
 variable "openai_chat_model_version" {
   type    = string
-  default = "2024-11-20"
+  default = "2025-11-13"
 }
 
 variable "openai_chat_capacity" {

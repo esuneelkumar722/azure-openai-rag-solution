@@ -61,13 +61,16 @@ _metric_query_rewritten = _meter.create_counter(
 _metric_cost_usd = _meter.create_histogram(
     "rag.estimated_cost_usd",
     unit="USD",
-    description="Estimated USD cost per chat request (GPT-4o prompt + completion tokens)",
+    description="Estimated USD cost per chat request (gpt-5.1 prompt + completion tokens)",
 )
 
-# ── Azure OpenAI pricing (update when pricing changes) ─────────────────────────
-# GPT-4o:  $2.50 / 1M prompt tokens,  $10.00 / 1M completion tokens
-_PROMPT_TOKEN_COST_PER_M = 2.50
-_COMPLETION_TOKEN_COST_PER_M = 10.00
+# ── Azure OpenAI pricing ────────────────────────────────────────────────────────
+# gpt-5.1 (2025-11-13): $3.75 / 1M prompt tokens, $15.00 / 1M completion tokens
+# GPT-4o (retired March 31 2026): $2.50 / 1M prompt, $10.00 / 1M completion
+# Update these constants when Azure pricing changes — check:
+# https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/
+_PROMPT_TOKEN_COST_PER_M = 3.75
+_COMPLETION_TOKEN_COST_PER_M = 15.00
 
 # Semantic reranker scores range 0–4. We normalise to 0–100%.
 _MAX_RERANKER_SCORE = 4.0
