@@ -36,6 +36,10 @@ class Citation(BaseModel):
     title: str
     url: str
     snippet: str = ""
+    # Relevance percentage (0–100) derived from the semantic reranker score.
+    # 0 means no reranker score available (text-only search).
+    # Helps users see which sources are most directly relevant to their question.
+    relevance_pct: int = 0
 
 
 class ThoughtsStreamChunk(BaseModel):
@@ -51,6 +55,28 @@ class DeltaStreamChunk(BaseModel):
 class CitationsStreamChunk(BaseModel):
     type: Literal["citations"] = "citations"
     citations: list[Citation]
+
+
+class UsageStreamChunk(BaseModel):
+    """
+    Emitted as the final chunk in every chat/stream response.
+    Gives the caller full token and cost visibility per request.
+
+    Azure OpenAI pricing used for estimation (update when pricing changes):
+      GPT-4o:  $2.50 / 1M prompt tokens, $10.00 / 1M completion tokens
+    Embedding costs are tracked separately and are typically <1% of chat costs.
+
+    In App Insights these values are also emitted as custom OTel metrics so
+    you can build cost dashboards without parsing every response.
+    """
+    type: Literal["usage"] = "usage"
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    # Estimated USD cost for this single request (chat tokens only)
+    estimated_cost_usd: float
+    # Number of chunks the retriever found — useful for tuning top_k
+    chunks_retrieved: int
 
 
 class ErrorStreamChunk(BaseModel):

@@ -114,6 +114,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await status_store.ensure_table()
     app.state.status_store = status_store
 
+    # User feedback store (Azure Table Storage — same account as status store)
+    from ingestion.feedback_store import FeedbackStore
+    feedback_store = FeedbackStore(
+        storage_account=settings.azure_storage_account,
+        credential=credential,
+    )
+    await feedback_store.ensure_table()
+    app.state.feedback_store = feedback_store
+
     # Cosmos DB conversation store — only created when feature flag is on
     if settings.use_chat_history_cosmos and settings.azure_cosmos_account:
         from chat_history.cosmos import CosmosConversationStore

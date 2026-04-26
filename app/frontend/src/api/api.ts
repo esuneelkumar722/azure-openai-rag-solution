@@ -1,4 +1,4 @@
-import type { ChatRequest, Citation, FrontendConfig, StreamChunk, ThoughtStep } from "./models";
+import type { ChatRequest, Citation, FrontendConfig, StreamChunk, ThoughtStep, UsageInfo } from "./models";
 
 // Auth token provider — set by App.tsx when authentication is enabled.
 // This indirection avoids circular imports and lets the MSAL instance live in the React tree.
@@ -24,6 +24,7 @@ export interface StreamCallbacks {
   onThoughts: (thoughts: ThoughtStep[]) => void;
   onDelta: (content: string) => void;
   onCitations: (citations: Citation[]) => void;
+  onUsage?: (usage: UsageInfo) => void;
   onError: (message: string) => void;
 }
 
@@ -67,6 +68,15 @@ export async function chatStream(request: ChatRequest, callbacks: StreamCallback
             case "citations":
               callbacks.onCitations(chunk.citations);
               break;
+            case "usage":
+              callbacks.onUsage?.({
+                prompt_tokens: chunk.prompt_tokens,
+                completion_tokens: chunk.completion_tokens,
+                total_tokens: chunk.total_tokens,
+                estimated_cost_usd: chunk.estimated_cost_usd,
+                chunks_retrieved: chunk.chunks_retrieved,
+              });
+              break;
             case "error":
               callbacks.onError(chunk.message);
               break;
@@ -92,4 +102,25 @@ export async function uploadDocument(file: File): Promise<{ filename: string; ch
     throw new Error(detail.detail ?? "Upload failed");
   }
   return res.json();
+}
+
+export async function submitFeedback(
+  sessionId: string,
+  messageId: string,
+  rating: "up" | "down",
+  comment = ""
+): Promise<void> {
+  const authHeaders = await _authHeaders();
+  await fetch("/feedback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders },
+    body: JSON.stringify({ session_id: sessionId, message_id: messageId, rating, comment }),
+  });
+}
+
+export async function exportConversation(sessionId: string): Promise<string> {
+  const authHeaders = await _authHeaders();
+  const res = await fetch(`/history/${sessionId}/export`, { headers: authHeaders });
+  if (!res.ok) throw new Error(`Export failed: ${res.status}`);
+  return res.text();
 }

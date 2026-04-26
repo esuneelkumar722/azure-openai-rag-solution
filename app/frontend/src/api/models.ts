@@ -27,13 +27,26 @@ export interface Citation {
   title: string;
   url: string;
   snippet: string;
+  // Relevance percentage (0–100) from the semantic reranker score.
+  // Displayed next to each citation so users see which sources matched best.
+  relevance_pct: number;
 }
 
-// Discriminated union matching the backend stream chunk types
+// Token usage and cost info emitted as the final stream chunk.
+export interface UsageInfo {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;  // GPT-4o pricing: $2.50/1M prompt, $10/1M completion
+  chunks_retrieved: number;
+}
+
+// Discriminated union matching all backend stream chunk types
 export type StreamChunk =
   | { type: "thoughts"; thoughts: ThoughtStep[] }
   | { type: "delta"; content: string }
   | { type: "citations"; citations: Citation[] }
+  | { type: "usage"; prompt_tokens: number; completion_tokens: number; total_tokens: number; estimated_cost_usd: number; chunks_retrieved: number }
   | { type: "error"; message: string };
 
 export interface FrontendConfig {
@@ -50,7 +63,6 @@ export interface FrontendConfig {
   use_integrated_vectorization: boolean;
   azure_client_app_id: string;
   azure_tenant_id: string;
-  // Populated from /auth_setup when use_authentication=true
   scope?: string;
 }
 
@@ -62,5 +74,6 @@ export interface ChatMessage {
   citations: Citation[];
   thoughts: ThoughtStep[];
   isStreaming: boolean;
+  usage?: UsageInfo;
   error?: string;
 }

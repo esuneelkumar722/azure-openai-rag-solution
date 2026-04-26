@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Badge,
   Button,
   Card,
   Spinner,
@@ -7,9 +8,17 @@ import {
   Textarea,
   tokens,
 } from "@fluentui/react-components";
-import { Send24Regular, DocumentText24Regular, ChevronDown20Regular, ChevronUp20Regular } from "@fluentui/react-icons";
-import { chatStream } from "../api/api";
-import type { ChatMessage, Citation, FrontendConfig, ThoughtStep } from "../api/models";
+import {
+  ArrowDownload24Regular,
+  ChevronDown20Regular,
+  ChevronUp20Regular,
+  DocumentText24Regular,
+  Send24Regular,
+  ThumbDislike24Regular,
+  ThumbLike24Regular,
+} from "@fluentui/react-icons";
+import { chatStream, exportConversation, submitFeedback } from "../api/api";
+import type { ChatMessage, Citation, FrontendConfig, ThoughtStep, UsageInfo } from "../api/models";
 import { loadSession, newSessionId, saveSession } from "../utils/sessionHistory";
 
 interface ChatProps {
@@ -101,6 +110,8 @@ export function Chat({ config }: ChatProps) {
             updateLastMessage((m) => ({ ...m, content: m.content + delta })),
           onCitations: (citations: Citation[]) =>
             updateLastMessage((m) => ({ ...m, citations, isStreaming: false })),
+          onUsage: (usage: UsageInfo) =>
+            updateLastMessage((m) => ({ ...m, usage })),
           onError: (error: string) =>
             updateLastMessage((m) => ({ ...m, error, isStreaming: false })),
         }
@@ -145,7 +156,7 @@ export function Chat({ config }: ChatProps) {
         )}
 
         {messages.map((msg) => (
-          <MessageBubble key={msg.id} message={msg} />
+          <MessageBubble key={msg.id} message={msg} sessionId={sessionId} />
         ))}
 
         <div ref={bottomRef} />
@@ -176,9 +187,34 @@ export function Chat({ config }: ChatProps) {
 
 // ---- Sub-components ----
 
-function MessageBubble({ message }: { message: ChatMessage }) {
+function MessageBubble({ message, sessionId }: { message: ChatMessage; sessionId: string }) {
   const isUser = message.role === "user";
   const [showThoughts, setShowThoughts] = useState(false);
+  const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
+
+  const handleFeedback = async (rating: "up" | "down") => {
+    setFeedback(rating);
+    try {
+      await submitFeedback(sessionId, message.id, rating);
+    } catch {
+      // Feedback is best-effort — don't show errors to the user
+    }
+  };
+
+  const handleExport = async () => {
+    try {
+      const md = await exportConversation(sessionId);
+      const blob = new Blob([md], { type: "text/markdown" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `conversation-${sessionId.slice(0, 8)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Export is best-effort
+    }
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: isUser ? "flex-end" : "flex-start", gap: 8 }}>
@@ -201,7 +237,7 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         )}
       </Card>
 
-      {/* Citations */}
+      {/* Citations with relevance scores */}
       {message.citations.length > 0 && (
         <div style={{ maxWidth: "80%", display: "flex", flexWrap: "wrap", gap: 6 }}>
           {message.citations.map((c) => (
@@ -210,18 +246,56 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         </div>
       )}
 
-      {/* Thoughts toggle */}
-      {message.thoughts.length > 0 && !message.isStreaming && (
-        <div style={{ maxWidth: "80%" }}>
+      {/* Token usage + cost — shown after streaming completes */}
+      {message.usage && !message.isStreaming && (
+        <UsageBar usage={message.usage} />
+      )}
+
+      {/* Feedback + analysis + export row — only for assistant messages */}
+      {!isUser && !message.isStreaming && message.content && (
+        <div style={{ maxWidth: "80%", display: "flex", gap: 4, alignItems: "center" }}>
+          {/* Thumbs feedback */}
+          <Button
+            appearance={feedback === "up" ? "primary" : "subtle"}
+            size="small"
+            icon={<ThumbLike24Regular />}
+            onClick={() => handleFeedback("up")}
+            title="This answer was helpful"
+          />
+          <Button
+            appearance={feedback === "down" ? "primary" : "subtle"}
+            size="small"
+            icon={<ThumbDislike24Regular />}
+            onClick={() => handleFeedback("down")}
+            title="This answer was not helpful"
+          />
+
+          {/* Analysis panel toggle */}
+          {message.thoughts.length > 0 && (
+            <Button
+              appearance="subtle"
+              size="small"
+              icon={showThoughts ? <ChevronUp20Regular /> : <ChevronDown20Regular />}
+              onClick={() => setShowThoughts((v) => !v)}
+            >
+              {showThoughts ? "Hide" : "Show"} analysis
+            </Button>
+          )}
+
+          {/* Export conversation */}
           <Button
             appearance="subtle"
             size="small"
-            icon={showThoughts ? <ChevronUp20Regular /> : <ChevronDown20Regular />}
-            onClick={() => setShowThoughts((v) => !v)}
-          >
-            {showThoughts ? "Hide" : "Show"} analysis
-          </Button>
-          {showThoughts && <ThoughtsPanel thoughts={message.thoughts} />}
+            icon={<ArrowDownload24Regular />}
+            onClick={handleExport}
+            title="Download conversation as Markdown"
+          />
+        </div>
+      )}
+
+      {showThoughts && message.thoughts.length > 0 && (
+        <div style={{ maxWidth: "80%" }}>
+          <ThoughtsPanel thoughts={message.thoughts} />
         </div>
       )}
     </div>
@@ -229,15 +303,54 @@ function MessageBubble({ message }: { message: ChatMessage }) {
 }
 
 function CitationChip({ citation }: { citation: Citation }) {
+  // Colour the relevance badge: green >70%, amber 40–70%, grey <40%
+  const badgeColor =
+    citation.relevance_pct >= 70 ? tokens.colorPaletteGreenForeground1
+    : citation.relevance_pct >= 40 ? tokens.colorPaletteMarigoldForeground1
+    : tokens.colorNeutralForeground3;
+
   return (
     <a href={citation.url} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
-      <Card style={{ padding: "4px 10px", cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}>
+      <Card style={{ padding: "4px 10px", cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
         <DocumentText24Regular style={{ fontSize: 14, color: tokens.colorBrandForeground1 }} />
         <Text size={100} style={{ color: tokens.colorBrandForeground1 }}>
           {citation.title}
         </Text>
+        {citation.relevance_pct > 0 && (
+          <Badge
+            appearance="tint"
+            size="small"
+            style={{ color: badgeColor, fontSize: 10 }}
+          >
+            {citation.relevance_pct}%
+          </Badge>
+        )}
       </Card>
     </a>
+  );
+}
+
+function UsageBar({ usage }: { usage: UsageInfo }) {
+  return (
+    <div style={{
+      maxWidth: "80%",
+      display: "flex",
+      gap: 12,
+      padding: "4px 10px",
+      borderRadius: 4,
+      backgroundColor: tokens.colorNeutralBackground2,
+      flexWrap: "wrap",
+    }}>
+      <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
+        🔤 {usage.total_tokens.toLocaleString()} tokens
+      </Text>
+      <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
+        💰 ${usage.estimated_cost_usd.toFixed(5)} est.
+      </Text>
+      <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
+        📄 {usage.chunks_retrieved} sources retrieved
+      </Text>
+    </div>
   );
 }
 

@@ -5,6 +5,7 @@ from api.chat import router as chat_router
 from api.config_endpoint import router as config_router
 from api.content import router as content_router
 from api.documents import router as documents_router
+from api.feedback import router as feedback_router
 from api.health import router as health_router
 from api.history import router as history_router
 from api.speech import router as speech_router
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
     app.include_router(content_router)
     app.include_router(upload_router)
     app.include_router(documents_router)
+    app.include_router(feedback_router)
     app.include_router(speech_router)
     app.include_router(history_router)
 
