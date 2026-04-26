@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from core.authentication import get_current_user
+from core.authentication import UserContext, get_current_user
 from fastapi import APIRouter, Depends, HTTPException, Request
 from models.chat import Message
 from pydantic import BaseModel
@@ -22,7 +22,7 @@ class DeleteResponse(BaseModel):
 async def get_history(
     request: Request,
     session_id: str,
-    user_id: Annotated[str, Depends(get_current_user)],
+    user: Annotated[UserContext, Depends(get_current_user)],
 ) -> ConversationHistory:
     store = request.app.state.conversation_store
     if store is None:
@@ -36,7 +36,7 @@ async def get_history(
 async def delete_history(
     request: Request,
     session_id: str,
-    user_id: Annotated[str, Depends(get_current_user)],
+    user: Annotated[UserContext, Depends(get_current_user)],
 ) -> DeleteResponse:
     store = request.app.state.conversation_store
     if store is None:

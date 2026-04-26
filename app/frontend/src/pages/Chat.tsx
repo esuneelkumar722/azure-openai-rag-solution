@@ -10,6 +10,7 @@ import {
 import { Send24Regular, DocumentText24Regular, ChevronDown20Regular, ChevronUp20Regular } from "@fluentui/react-icons";
 import { chatStream } from "../api/api";
 import type { ChatMessage, Citation, FrontendConfig, ThoughtStep } from "../api/models";
+import { loadSession, newSessionId, saveSession } from "../utils/sessionHistory";
 
 interface ChatProps {
   config: FrontendConfig;
@@ -23,6 +24,22 @@ export function Chat({ config }: ChatProps) {
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  // Each chat session has a stable ID that is sent with every request.
+  // When Cosmos history is enabled: the backend loads/saves turns server-side.
+  // When Cosmos history is disabled: we load/save from browser localStorage.
+  const [sessionId] = useState<string>(() => newSessionId());
+
+  // On mount, restore prior messages from localStorage (browser history fallback).
+  // This only applies when Cosmos DB chat history is NOT enabled.
+  useEffect(() => {
+    if (!config.use_chat_history_cosmos) {
+      const prior = loadSession(sessionId);
+      if (prior.length > 0) {
+        setMessages(prior);
+      }
+    }
+  }, [sessionId, config.use_chat_history_cosmos]);
 
   // Auto-scroll to bottom when messages update
   useEffect(() => {
@@ -70,6 +87,8 @@ export function Chat({ config }: ChatProps) {
       await chatStream(
         {
           messages: [...history, { role: "user", content: userText }],
+          // Always send session_id — backend uses it for Cosmos when enabled
+          session_id: sessionId,
           overrides: {
             use_semantic_ranker: config.use_semantic_ranker,
             use_query_rewriting: config.use_query_rewriting,
@@ -94,6 +113,14 @@ export function Chat({ config }: ChatProps) {
       }));
     } finally {
       setIsLoading(false);
+      // Save to localStorage when Cosmos is not enabled (browser history fallback).
+      // This ensures conversation survives page refreshes even without a backend store.
+      if (!config.use_chat_history_cosmos) {
+        setMessages((current) => {
+          saveSession(sessionId, current);
+          return current;
+        });
+      }
     }
   };
 

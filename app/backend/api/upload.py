@@ -4,7 +4,7 @@ from typing import Annotated
 
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.identity.aio import DefaultAzureCredential
-from core.authentication import get_current_user
+from core.authentication import UserContext, get_current_user
 from core.config import settings
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from ingestion.pipeline import IngestionPipeline
@@ -26,7 +26,7 @@ class UploadResponse(BaseModel):
 async def upload_document(
     request: Request,
     file: UploadFile,
-    user_id: Annotated[str, Depends(get_current_user)],
+    user: Annotated[UserContext, Depends(get_current_user)],
 ) -> UploadResponse:
     """
     Accepts a document upload, runs the full ingestion pipeline, and indexes it.
@@ -59,8 +59,8 @@ async def upload_document(
     # - If auth is on and access control is enforced → scope to this user
     # - Otherwise → shared document (empty user_id)
     effective_user_id = (
-        user_id
-        if settings.use_authentication and settings.enforce_access_control and user_id
+        user.user_id
+        if settings.use_authentication and settings.enforce_access_control and user.user_id
         else ""
     )
 

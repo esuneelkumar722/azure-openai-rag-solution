@@ -64,6 +64,14 @@ async def ensure_index(index_client: SearchIndexClient, index_name: str) -> None
             type=SearchFieldDataType.String,
             filterable=True,
         ),
+        # Group-based ACL: list of Azure AD group IDs allowed to access this chunk.
+        # Empty = accessible to all authenticated users (shared document).
+        # Filter: groups/any(g: g eq '{group-id}')
+        SearchField(
+            name=IndexFields.GROUPS,
+            type=SearchFieldDataType.Collection(SearchFieldDataType.String),
+            filterable=True,
+        ),
         SearchField(
             name=IndexFields.EMBEDDING,
             type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
@@ -123,6 +131,7 @@ async def upsert_chunks(
             IndexFields.SOURCE_URL: chunk.source_url,
             IndexFields.PAGE_NUMBER: chunk.page_number,
             IndexFields.USER_ID: chunk.user_id,
+            IndexFields.GROUPS: chunk.groups,  # list of Azure AD group IDs (empty = shared)
             IndexFields.EMBEDDING: chunk.embedding,
         }
         for chunk in chunks

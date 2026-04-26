@@ -20,7 +20,11 @@ class Retriever:
         self._settings = settings
 
     async def search(
-        self, query: str, overrides: RAGOverrides, user_id: str = ""
+        self,
+        query: str,
+        overrides: RAGOverrides,
+        user_id: str = "",
+        user_groups: list[str] | None = None,
     ) -> list[SearchResult]:
         use_vectors = overrides.retrieval_mode in ("hybrid", "vectors")
         use_text = overrides.retrieval_mode in ("hybrid", "text")
@@ -58,11 +62,24 @@ class Retriever:
             params["query_type"] = QueryType.SEMANTIC
             params["semantic_configuration_name"] = "default"
 
-        # ACL filter: when enforce_access_control is on, a user sees only:
-        #   (a) their own uploaded documents (user_id matches), OR
-        #   (b) shared/org documents (user_id is empty string)
+        # ACL filter — applied when enforce_access_control=true.
+        # A user can see a document if ANY of these is true:
+        #   1. The document is shared (user_id = "" AND groups = [])
+        #   2. The document belongs directly to this user (user_id = oid)
+        #   3. The document is restricted to a group the user belongs to
+        #
+        # OData filter syntax:
+        #   - user_id eq '' catches shared documents
+        #   - user_id eq '{oid}' catches user-private documents
+        #   - groups/any(g: g eq '{group-id}') catches group-restricted documents
         if self._settings.enforce_access_control and user_id:
-            params["filter"] = f"user_id eq '{user_id}' or user_id eq ''"
+            conditions = [
+                f"user_id eq '{user_id}'",   # user's own documents
+                "user_id eq ''",             # shared documents
+            ]
+            for group_id in (user_groups or []):
+                conditions.append(f"groups/any(g: g eq '{group_id}')")
+            params["filter"] = " or ".join(conditions)
 
         results: list[SearchResult] = []
         response = await self._search.search(**params)

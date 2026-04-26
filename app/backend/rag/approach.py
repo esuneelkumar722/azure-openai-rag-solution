@@ -48,6 +48,7 @@ class RAGApproach:
         openai_client: AsyncAzureOpenAI,
         settings: Settings,
         user_id: str = "",
+        user_groups: list[str] | None = None,
         session_id: str | None = None,
         conversation_store: "CosmosConversationStore | None" = None,
     ) -> None:
@@ -56,6 +57,7 @@ class RAGApproach:
         self._openai = openai_client
         self._settings = settings
         self._user_id = user_id
+        self._user_groups = user_groups or []
         self._session_id = session_id
         self._conversation_store = conversation_store
         self._jinja_env = Environment(
@@ -111,8 +113,10 @@ class RAGApproach:
             yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
 
             # --- Step 3: Retrieve ---
+            # user_groups enables group-based ACL: a user sees documents tagged
+            # with any group they belong to, plus their own uploads and shared docs.
             search_results: list[SearchResult] = await self._retriever.search(
-                query, overrides, user_id=self._user_id
+                query, overrides, user_id=self._user_id, user_groups=self._user_groups
             )
             logger.info("Retrieved %d chunks for query: %s", len(search_results), query[:80])
 

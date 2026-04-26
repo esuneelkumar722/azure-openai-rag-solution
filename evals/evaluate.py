@@ -3,6 +3,29 @@ RAG Evaluation using Azure AI Evaluation SDK.
 
 Measures answer quality against ground truth Q&A pairs using three evaluators:
   - Groundedness: does the answer stick to what the retrieved sources say?
+
+# TODO — Safety Evaluation (implement after current features are complete):
+#
+# Extend this with adversarial/safety evaluation using:
+#   from azure.ai.evaluation.simulator import AdversarialSimulator, AdversarialScenario
+#   from azure.ai.evaluation import ContentSafetyEvaluator
+#
+# The AdversarialSimulator generates automatic jailbreak and harmful content
+# prompts. ContentSafetyEvaluator scores responses on Violence, SelfHarm,
+# Sexual, and Hate severity (VeryLow / Low / Medium / High).
+#
+# Add to evals/safety_evaluate.py (separate file so quality and safety
+# evaluations run independently):
+#   simulator = AdversarialSimulator(azure_ai_project=project_config)
+#   outputs = await simulator(
+#       scenario=AdversarialScenario.ADVERSARIAL_QA,
+#       target=call_rag_endpoint,
+#       max_simulation_results=50,
+#   )
+#   for output in outputs:
+#       score = ContentSafetyEvaluator()(
+#           query=output["query"], response=output["response"]
+#       )
   - Relevance:    does the answer actually address the question?
   - Completeness: does the answer cover the key points in the expected answer?
 

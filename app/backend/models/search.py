@@ -9,7 +9,8 @@ class IndexFields:
     SOURCE_URL = "source_url"
     PAGE_NUMBER = "page_number"
     EMBEDDING = "embedding"
-    USER_ID = "user_id"  # for per-user ACL when authentication is enabled
+    USER_ID = "user_id"    # per-user ACL: oid of the uploader (empty = shared)
+    GROUPS = "groups"      # group-based ACL: list of Azure AD group IDs that can access
 
 
 class SearchResult(BaseModel):

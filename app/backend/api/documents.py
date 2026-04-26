@@ -8,7 +8,7 @@ DELETE /documents/{filename}     — delete a document from blob storage + searc
 
 from typing import Annotated
 
-from core.authentication import get_current_user
+from core.authentication import UserContext, get_current_user
 from fastapi import APIRouter, Depends, HTTPException, Request
 from ingestion.indexer import delete_chunks_by_title
 from pydantic import BaseModel
@@ -33,14 +33,14 @@ class DeleteResponse(BaseModel):
 @router.get("", response_model=list[DocumentInfo])
 async def list_documents(
     request: Request,
-    user_id: Annotated[str, Depends(get_current_user)],
+    user: Annotated[UserContext, Depends(get_current_user)],
 ) -> list[DocumentInfo]:
     """
     Returns all documents uploaded by the current user.
     When authentication is off, returns all shared documents.
     """
     store = request.app.state.status_store
-    records = await store.list_by_user(user_id)
+    records = await store.list_by_user(user.user_id)
     return [
         DocumentInfo(
             filename=r.get("RowKey", ""),
@@ -58,7 +58,7 @@ async def list_documents(
 async def get_document_status(
     request: Request,
     filename: str,
-    user_id: Annotated[str, Depends(get_current_user)],
+    user: Annotated[UserContext, Depends(get_current_user)],
 ) -> DocumentInfo:
     """
     Returns the ingestion status for a specific document.
@@ -82,7 +82,7 @@ async def get_document_status(
 async def delete_document(
     request: Request,
     filename: str,
-    user_id: Annotated[str, Depends(get_current_user)],
+    user: Annotated[UserContext, Depends(get_current_user)],
 ) -> DeleteResponse:
     """
     Deletes a document from:
@@ -95,10 +95,10 @@ async def delete_document(
     settings = request.app.state.settings
 
     # ACL check — if access control is on, verify ownership
-    if settings.enforce_access_control and user_id:
+    if settings.enforce_access_control and user.user_id:
         store = request.app.state.status_store
         record = await store.get(filename)
-        if record and record.get("user_id", "") not in ("", user_id):
+        if record and record.get("user_id", "") not in ("", user.user_id):
             raise HTTPException(
                 status_code=403,
                 detail="You do not have permission to delete this document.",

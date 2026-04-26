@@ -17,4 +17,5 @@ class DocumentChunk:
     source_url: str   # blob URL — used by frontend "view source" link
     page_number: int
     embedding: list[float] = field(default_factory=list)
-    user_id: str = ""  # empty string = shared/org document; set when auth is enabled
+    user_id: str = ""              # empty = shared org document; set to oid when auth+ACL is on
+    groups: list[str] = field(default_factory=list)  # Azure AD group IDs allowed to access
