@@ -74,6 +74,22 @@ variable "use_language_picker" {
   default = false
 }
 
+variable "use_integrated_vectorization" {
+  type    = bool
+  default = false
+  description = <<-EOT
+    When true: Azure AI Search manages chunking + embedding natively via an Indexer,
+    Skillset, and Data Source — no application code runs for ingestion.
+    The setup script (scripts/setup_vectorization.py) creates these resources once.
+
+    When false (default): our Container Apps Job pipeline handles ingestion —
+    full control over chunking logic, figure descriptions, and ACL tagging.
+
+    Both approaches write to the same index so switching is non-destructive.
+    See README for the tradeoff explanation.
+  EOT
+}
+
 # --- Authentication (only used when use_authentication = true) ---
 variable "azure_client_app_id" {
   type        = string

@@ -49,6 +49,7 @@ locals {
     ENFORCE_ACCESS_CONTROL        = tostring(var.enforce_access_control)
     ENABLE_UNAUTHENTICATED_ACCESS = tostring(var.enable_unauthenticated_access)
     USE_APPLICATION_INSIGHTS      = tostring(var.use_application_insights)
-    USE_LANGUAGE_PICKER           = tostring(var.use_language_picker)
+    USE_LANGUAGE_PICKER              = tostring(var.use_language_picker)
+    USE_INTEGRATED_VECTORIZATION     = tostring(var.use_integrated_vectorization)
   }
 }

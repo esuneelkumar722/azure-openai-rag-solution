@@ -17,6 +17,7 @@ class FrontendConfig(BaseModel):
     use_user_upload: bool
     use_authentication: bool
     use_language_picker: bool
+    use_integrated_vectorization: bool
     # Auth config (only populated when use_authentication=true)
     azure_client_app_id: str
     azure_tenant_id: str
@@ -35,6 +36,7 @@ async def get_config() -> FrontendConfig:
         use_user_upload=settings.use_user_upload,
         use_authentication=settings.use_authentication,
         use_language_picker=settings.use_language_picker,
+        use_integrated_vectorization=settings.use_integrated_vectorization,
         azure_client_app_id=settings.azure_client_app_id if settings.use_authentication else "",
         azure_tenant_id=settings.azure_tenant_id if settings.use_authentication else "",
     )

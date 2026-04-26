@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     enable_unauthenticated_access: bool = False
     use_application_insights: bool = True
     use_language_picker: bool = False
+    use_integrated_vectorization: bool = False
 
 
 settings = Settings()
