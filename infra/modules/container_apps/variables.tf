@@ -13,3 +13,14 @@ variable "app_env_vars" {
   description = "Environment variables injected into the Container App."
 }
 variable "tags" { type = map(string) }
+
+variable "github_repo" {
+  type        = string
+  default     = "esuneelkumar722/azure-openai-rag-solution"
+  description = "GitHub repo (owner/name) allowed to use OIDC to authenticate as the managed identity."
+}
+
+variable "resource_group_id" {
+  type        = string
+  description = "Resource group resource ID — needed to grant Contributor role for Terraform CI/CD."
+}

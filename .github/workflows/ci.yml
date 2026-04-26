@@ -3,58 +3,58 @@ name: CI / CD
 # ─────────────────────────────────────────────────────────────────────────────
 # PIPELINE OVERVIEW
 #
-# Every push to main or PR triggers this pipeline.
-# The full flow (when AZURE_CREDENTIALS secret is set):
-#
 #   ┌──────────┐  ┌──────────┐
-#   │ backend  │  │ frontend │  ← parallel — runs on every push + PR
+#   │ backend  │  │ frontend │  ← parallel — every push + PR
 #   └────┬─────┘  └────┬─────┘
 #        └──────┬───────┘
 #               ▼
 #        ┌─────────────┐
-#        │ safety-gate │  ← push to main only (deployed endpoint needed)
+#        │ safety-gate │  ← push to main only
 #        └──────┬──────┘
 #               ▼
 #        ┌──────────────────┐
-#        │    terraform     │  ← idempotent infrastructure step
+#        │    terraform     │  ← idempotent infrastructure
 #        │  Day 1: creates  │    push to main only
-#        │  Day 2+: no-op   │
+#        │  Day 2+: no-op   │    SKIPPED until OIDC vars are set
 #        └──────┬───────────┘
 #               ▼
 #        ┌──────────────────┐
-#        │  build-and-push  │  ← Docker images pushed to ACR
+#        │  build-and-push  │  ← Docker images → ACR
 #        └──────┬───────────┘
 #               ▼
 #        ┌──────────────────┐
-#        │     deploy       │  ← updates Container Apps + health check
-#        │  (skipped if     │    SKIPPED if AZURE_CREDENTIALS not set
-#        │   no secret set) │
+#        │     deploy       │  ← Container Apps update + health check
 #        └──────────────────┘
 #
 # ─────────────────────────────────────────────────────────────────────────────
-# REQUIRED GITHUB SECRETS (Settings → Secrets → Actions)
+# AUTHENTICATION — GitHub OIDC (no service principal or client secret needed)
 #
-# Already set:
-#   ACR_USERNAME              = github-actions-push
-#   ACR_PASSWORD              = <ACR repository-scoped token>
+# How it works:
+#   Terraform creates a federated identity credential on the managed identity.
+#   GitHub Actions exchanges its OIDC token for an Azure access token automatically.
+#   No app registration. No client secret. No sensitive values in this file.
 #
-# Needed for Terraform + Deploy (add when using personal Azure subscription):
-#   AZURE_CREDENTIALS         = service principal JSON (see below)
-#   AZURE_OPENAI_ENDPOINT     = for safety gate
-#   AZURE_OPENAI_CHAT_DEPLOYMENT = for safety gate
-#   RAG_ENDPOINT              = deployed Container App URL
+# One-time setup (after running terraform apply locally for the first time):
+#   1. Get the managed identity client ID:
+#        terraform -chdir=infra output managed_identity_client_id
+#   2. Add as GitHub Variables (Settings → Variables → Actions):
+#        AZURE_CLIENT_ID       = <managed identity client ID from step 1>
+#        AZURE_TENANT_ID       = <your Azure tenant ID>
+#        AZURE_SUBSCRIPTION_ID = <your Azure subscription ID>
+#        AZURE_USER_OBJECT_ID  = <your personal Azure AD object ID>
+#        ACR_REGISTRY          = <your ACR login server e.g. myacr.azurecr.io>
+#        CONTAINER_APP_NAME    = <your Container App name>
+#        CONTAINER_APP_RG      = <your resource group name>
+#        CONTAINER_APP_URL     = <your Container App public URL>
+#        INGESTION_JOB_NAME    = <your ingestion job name>
+#   3. Add as GitHub Secrets (Settings → Secrets → Actions):
+#        ACR_USERNAME          = <ACR token username>
+#        ACR_PASSWORD          = <ACR token password>
+#        AZURE_OPENAI_ENDPOINT = <your OpenAI endpoint>
+#        AZURE_OPENAI_CHAT_DEPLOYMENT = <your chat deployment name>
+#        RAG_ENDPOINT          = <your Container App public URL>
 #
-# How to create AZURE_CREDENTIALS (requires personal subscription admin access):
-#   az ad sp create-for-rbac \
-#     --name "sp-aoairag-github" \
-#     --role Contributor \
-#     --scopes /subscriptions/{your-subscription-id}/resourceGroups/rg-aoairag-dev \
-#     --json-auth
-#   Copy the JSON output → GitHub → Secrets → AZURE_CREDENTIALS
-#
-# Until AZURE_CREDENTIALS is set:
-#   CI (lint + tests + build + push) runs fully.
-#   Terraform and Deploy steps are skipped — no errors.
+# Until the variables are set: terraform and deploy jobs skip gracefully.
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
@@ -62,6 +62,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+
+# Required for GitHub OIDC token exchange with Azure
+permissions:
+  id-token: write
+  contents: read
 
 jobs:
 
@@ -122,9 +127,6 @@ jobs:
         run: npm run build
 
   # ── Job 3: Safety gate ─────────────────────────────────────────────────────
-  # Runs 21 curated adversarial scenarios against the deployed endpoint.
-  # Skipped on PRs (endpoint may not reflect PR code yet).
-  # Skipped if RAG_ENDPOINT secret is not set.
   safety-gate:
     name: Safety gate (manual scenarios)
     runs-on: ubuntu-latest
@@ -146,12 +148,12 @@ jobs:
         env:
           AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
           AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_SP_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_SP_CLIENT_SECRET }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
           if [ -z "${{ secrets.RAG_ENDPOINT }}" ]; then
-            echo "RAG_ENDPOINT secret not set — skipping safety gate."
+            echo "RAG_ENDPOINT not configured — skipping safety gate."
             exit 0
           fi
           python evals/safety_evaluate.py \
@@ -169,13 +171,8 @@ jobs:
           retention-days: 30
 
   # ── Job 4: Infrastructure — terraform apply ────────────────────────────────
-  # IDEMPOTENT: safe to run on every push.
-  #   Day 1 (no services exist): creates everything
-  #   Day 2+ (services exist):   "No changes" — completes in ~30 seconds
-  #   Infra change added:        creates/updates only the new/changed resource
-  #
-  # SKIPPED when AZURE_CREDENTIALS secret is not set.
-  # Add the secret when using your personal Azure subscription (full admin).
+  # Runs terraform apply on every push to main (idempotent — safe always).
+  # Skipped until AZURE_CLIENT_ID GitHub Variable is configured.
   terraform:
     name: Infrastructure — terraform apply
     runs-on: ubuntu-latest
@@ -185,45 +182,45 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check if AZURE_CREDENTIALS is set
-        id: check_creds
+      - name: Check OIDC variables
+        id: check
         run: |
-          if [ -z "${{ secrets.AZURE_CREDENTIALS }}" ]; then
-            echo "AZURE_CREDENTIALS secret not set — skipping Terraform."
+          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ]; then
+            echo "AZURE_CLIENT_ID not set — skipping Terraform."
             echo "skip=true" >> $GITHUB_OUTPUT
           else
             echo "skip=false" >> $GITHUB_OUTPUT
           fi
 
       - uses: hashicorp/setup-terraform@v3
-        if: steps.check_creds.outputs.skip == 'false'
+        if: steps.check.outputs.skip == 'false'
         with:
           terraform_version: "~1.9"
 
-      - name: Azure login
-        if: steps.check_creds.outputs.skip == 'false'
+      - name: Azure login (OIDC — no client secret)
+        if: steps.check.outputs.skip == 'false'
         uses: azure/login@v2
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Terraform init
-        if: steps.check_creds.outputs.skip == 'false'
+        if: steps.check.outputs.skip == 'false'
         working-directory: infra
         run: terraform init
 
       - name: Terraform validate
-        if: steps.check_creds.outputs.skip == 'false'
+        if: steps.check.outputs.skip == 'false'
         working-directory: infra
         run: terraform validate
 
       - name: Terraform apply
-        if: steps.check_creds.outputs.skip == 'false'
+        if: steps.check.outputs.skip == 'false'
         working-directory: infra
         env:
-          TF_VAR_user_object_id: ${{ secrets.AZURE_USER_OBJECT_ID }}
-        run: |
-          terraform apply -auto-approve \
-            -var-file="terraform.tfvars"
+          TF_VAR_user_object_id: ${{ vars.AZURE_USER_OBJECT_ID }}
+        run: terraform apply -auto-approve -var-file="terraform.tfvars"
 
   # ── Job 5: Build & push Docker images to ACR ──────────────────────────────
   build-and-push:
@@ -232,16 +229,13 @@ jobs:
     needs: [terraform]
     if: github.event_name == 'push'
 
-    outputs:
-      image_tag: ${{ github.sha }}
-
     steps:
       - uses: actions/checkout@v4
 
       - name: Log in to ACR
         uses: docker/login-action@v3
         with:
-          registry: acraoairagdevimjsi0.azurecr.io
+          registry: ${{ vars.ACR_REGISTRY }}
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
@@ -252,8 +246,8 @@ jobs:
           file: app/backend/Dockerfile
           push: true
           tags: |
-            acraoairagdevimjsi0.azurecr.io/backend:latest
-            acraoairagdevimjsi0.azurecr.io/backend:${{ github.sha }}
+            ${{ vars.ACR_REGISTRY }}/backend:latest
+            ${{ vars.ACR_REGISTRY }}/backend:${{ github.sha }}
 
       - name: Build and push ingestion job image
         uses: docker/build-push-action@v6
@@ -262,14 +256,10 @@ jobs:
           file: app/backend/Dockerfile.job
           push: true
           tags: |
-            acraoairagdevimjsi0.azurecr.io/ingestion-job:latest
-            acraoairagdevimjsi0.azurecr.io/ingestion-job:${{ github.sha }}
+            ${{ vars.ACR_REGISTRY }}/ingestion-job:latest
+            ${{ vars.ACR_REGISTRY }}/ingestion-job:${{ github.sha }}
 
   # ── Job 6: Deploy to Azure Container Apps ─────────────────────────────────
-  # Uses the exact SHA tag (not :latest) so rollback is deterministic:
-  #   az containerapp revision list → pick previous SHA → redeploy
-  #
-  # SKIPPED when AZURE_CREDENTIALS secret is not set.
   deploy:
     name: Deploy to Container Apps
     runs-on: ubuntu-latest
@@ -278,49 +268,46 @@ jobs:
     environment: production
 
     steps:
-      - name: Check if AZURE_CREDENTIALS is set
-        id: check_creds
+      - name: Check OIDC variables
+        id: check
         run: |
-          if [ -z "${{ secrets.AZURE_CREDENTIALS }}" ]; then
-            echo "AZURE_CREDENTIALS not set — skipping deploy."
+          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ]; then
+            echo "AZURE_CLIENT_ID not set — skipping deploy."
             echo "skip=true" >> $GITHUB_OUTPUT
           else
             echo "skip=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Azure login
-        if: steps.check_creds.outputs.skip == 'false'
+      - name: Azure login (OIDC)
+        if: steps.check.outputs.skip == 'false'
         uses: azure/login@v2
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Deploy backend
-        if: steps.check_creds.outputs.skip == 'false'
+        if: steps.check.outputs.skip == 'false'
         run: |
           az containerapp update \
-            --name ca-aoairag-dev \
-            --resource-group rg-aoairag-dev \
-            --image acraoairagdevimjsi0.azurecr.io/backend:${{ github.sha }}
+            --name "${{ vars.CONTAINER_APP_NAME }}" \
+            --resource-group "${{ vars.CONTAINER_APP_RG }}" \
+            --image "${{ vars.ACR_REGISTRY }}/backend:${{ github.sha }}"
 
       - name: Deploy ingestion job
-        if: steps.check_creds.outputs.skip == 'false'
+        if: steps.check.outputs.skip == 'false'
         run: |
           az containerapp job update \
-            --name job-ingestion-dev \
-            --resource-group rg-aoairag-dev \
-            --image acraoairagdevimjsi0.azurecr.io/ingestion-job:${{ github.sha }}
+            --name "${{ vars.INGESTION_JOB_NAME }}" \
+            --resource-group "${{ vars.CONTAINER_APP_RG }}" \
+            --image "${{ vars.ACR_REGISTRY }}/ingestion-job:${{ github.sha }}"
 
-      - name: Smoke test health endpoint
-        if: steps.check_creds.outputs.skip == 'false'
+      - name: Smoke test
+        if: steps.check.outputs.skip == 'false'
         run: |
-          echo "Waiting for revision to become active..."
           sleep 30
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-            "https://ca-aoairag-dev.braveglacier-8503059a.eastus2.azurecontainerapps.io/health" \
+            "${{ vars.CONTAINER_APP_URL }}/health" \
             --max-time 15 || echo "000")
-          echo "Health check: HTTP $STATUS"
-          if [ "$STATUS" != "200" ]; then
-            echo "Health check failed — investigate the deployment."
-            exit 1
-          fi
-          echo "Deployment healthy."
+          echo "Health: HTTP $STATUS"
+          [ "$STATUS" = "200" ] && echo "Deployment healthy." || exit 1

@@ -94,6 +94,7 @@ module "container_apps" {
   container_cpu              = var.container_cpu
   container_memory           = var.container_memory
   app_env_vars               = local.app_env_vars
+  resource_group_id          = azurerm_resource_group.main.id
   tags                       = local.tags
 }
 

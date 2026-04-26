@@ -5,6 +5,39 @@ resource "azurerm_user_assigned_identity" "main" {
   tags                = var.tags
 }
 
+# ── GitHub OIDC — no service principal or client secret needed ──────────────
+# Allows GitHub Actions to authenticate AS this managed identity using OIDC.
+# The CI/CD pipeline uses: azure/login@v2 with client-id + tenant-id + subscription-id.
+# No AZURE_CREDENTIALS secret needed — only 3 non-sensitive IDs as GitHub Variables.
+#
+# Two subjects: one for pushes to main, one for pull requests.
+resource "azurerm_federated_identity_credential" "github_main" {
+  name                = "github-actions-main"
+  resource_group_name = var.resource_group_name
+  parent_id           = azurerm_user_assigned_identity.main.id
+  issuer              = "https://token.actions.githubusercontent.com"
+  subject             = "repo:${var.github_repo}:ref:refs/heads/main"
+  audience            = ["api://AzureADTokenExchange"]
+}
+
+resource "azurerm_federated_identity_credential" "github_pr" {
+  name                = "github-actions-pr"
+  resource_group_name = var.resource_group_name
+  parent_id           = azurerm_user_assigned_identity.main.id
+  issuer              = "https://token.actions.githubusercontent.com"
+  subject             = "repo:${var.github_repo}:pull_request"
+  audience            = ["api://AzureADTokenExchange"]
+}
+
+# ── Contributor role on the resource group ──────────────────────────────────
+# The managed identity needs Contributor to run terraform apply in CI/CD.
+# This covers creating/updating/deleting all resources inside the resource group.
+resource "azurerm_role_assignment" "mi_contributor" {
+  scope                = var.resource_group_id
+  role_definition_name = "Contributor"
+  principal_id         = azurerm_user_assigned_identity.main.principal_id
+}
+
 resource "azurerm_container_app_environment" "main" {
   name                       = var.environment_name
   location                   = var.location
