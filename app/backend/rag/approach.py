@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from azure.search.documents.aio import SearchClient
 from core.config import Settings
@@ -21,6 +22,9 @@ from opentelemetry import trace
 from rag.query_rewriter import QueryRewriter
 from rag.retriever import Retriever
 
+if TYPE_CHECKING:
+    from chat_history.cosmos import CosmosConversationStore
+
 logger = logging.getLogger(__name__)
 _tracer = trace.get_tracer(__name__)
 _PROMPTS_DIR = Path(__file__).parent / "prompts"
@@ -29,11 +33,13 @@ _PROMPTS_DIR = Path(__file__).parent / "prompts"
 class RAGApproach:
     """
     Orchestrates the full RAG pipeline:
-      1. Rewrite the user query (if multi-turn and feature enabled)
-      2. Retrieve relevant chunks from Azure AI Search
-      3. Build a grounded system prompt with retrieved sources
-      4. Stream the response from Azure OpenAI
-      5. Emit citations
+      1. Load conversation history from Cosmos DB (if session_id provided + feature enabled)
+      2. Rewrite the user query (if multi-turn and feature enabled)
+      3. Retrieve relevant chunks from Azure AI Search
+      4. Build a grounded system prompt with retrieved sources
+      5. Stream the response from Azure OpenAI
+      6. Emit citations
+      7. Save the new turn to Cosmos DB
     """
 
     def __init__(
@@ -42,12 +48,16 @@ class RAGApproach:
         openai_client: AsyncAzureOpenAI,
         settings: Settings,
         user_id: str = "",
+        session_id: str | None = None,
+        conversation_store: "CosmosConversationStore | None" = None,
     ) -> None:
         self._retriever = Retriever(search_client, openai_client, settings)
         self._query_rewriter = QueryRewriter(openai_client, settings)
         self._openai = openai_client
         self._settings = settings
         self._user_id = user_id
+        self._session_id = session_id
+        self._conversation_store = conversation_store
         self._jinja_env = Environment(
             loader=FileSystemLoader(str(_PROMPTS_DIR)),
             autoescape=select_autoescape(),
@@ -60,10 +70,29 @@ class RAGApproach:
             span.set_attribute("rag.retrieval_mode", overrides.retrieval_mode)
             span.set_attribute("rag.top_k", overrides.top_k)
             span.set_attribute("rag.use_semantic_ranker", str(overrides.use_semantic_ranker))
+            span.set_attribute("rag.has_session", str(bool(self._session_id)))
         try:
+            # --- Step 1: Load conversation history from Cosmos DB ---
+            # If session_id is provided and Cosmos is enabled, prepend stored turns
+            # so GPT has full conversation context even across page refreshes.
+            if (
+                self._session_id
+                and self._conversation_store is not None
+                and self._settings.use_chat_history_cosmos
+            ):
+                stored = await self._conversation_store.get_history(self._session_id)
+                if stored:
+                    # Prepend stored history before the current messages
+                    messages = stored + list(messages)
+                    logger.info(
+                        "Loaded %d stored messages for session %s",
+                        len(stored),
+                        self._session_id,
+                    )
+
             thoughts: list[ThoughtStep] = []
 
-            # --- Step 1: Query rewriting ---
+            # --- Step 2: Query rewriting ---
             use_rewriting = (
                 overrides.use_query_rewriting
                 if overrides.use_query_rewriting is not None
@@ -79,10 +108,9 @@ class RAGApproach:
                 ThoughtStep(title="Original user question", description=messages[-1].content)
             )
 
-            # Emit thoughts before the response starts — frontend shows these in the analysis panel
             yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
 
-            # --- Step 2: Retrieve (passes user_id for ACL filtering when enforce_access_control=true) ---
+            # --- Step 3: Retrieve ---
             search_results: list[SearchResult] = await self._retriever.search(
                 query, overrides, user_id=self._user_id
             )
@@ -96,12 +124,12 @@ class RAGApproach:
             ]
             yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
 
-            # --- Step 3: Build grounded system prompt ---
+            # --- Step 4: Build grounded system prompt ---
             system_prompt = self._jinja_env.get_template("system.jinja2").render(
                 sources=search_results
             )
 
-            # --- Step 4: Stream GPT response ---
+            # --- Step 5: Stream GPT response ---
             openai_messages = [{"role": "system", "content": system_prompt}]
             openai_messages += [{"role": m.role, "content": m.content} for m in messages]
 
@@ -112,13 +140,14 @@ class RAGApproach:
                 stream=True,
             )
 
+            full_response = ""
             async for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta.content:
-                    yield DeltaStreamChunk(
-                        content=chunk.choices[0].delta.content
-                    ).model_dump_json() + "\n"
+                    delta = chunk.choices[0].delta.content
+                    full_response += delta
+                    yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
 
-            # --- Step 5: Emit citations ---
+            # --- Step 6: Emit citations ---
             citations = [
                 Citation(
                     id=r.id,
@@ -129,6 +158,20 @@ class RAGApproach:
                 for r in search_results
             ]
             yield CitationsStreamChunk(citations=citations).model_dump_json() + "\n"
+
+            # --- Step 7: Save turn to Cosmos DB ---
+            if (
+                self._session_id
+                and self._conversation_store is not None
+                and self._settings.use_chat_history_cosmos
+                and full_response
+            ):
+                await self._conversation_store.save_turn(
+                    session_id=self._session_id,
+                    user_message=messages[-1].content,
+                    assistant_message=full_response,
+                )
+                logger.debug("Saved turn to Cosmos DB session %s", self._session_id)
 
         except Exception as exc:
             yield ErrorStreamChunk(message=str(exc)).model_dump_json() + "\n"

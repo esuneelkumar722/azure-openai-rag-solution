@@ -96,3 +96,15 @@ jobs:
           tags: |
             acraoairagdevimjsi0.azurecr.io/backend:latest
             acraoairagdevimjsi0.azurecr.io/backend:${{ github.sha }}
+
+      # Ingestion job image — Python only (no Node/frontend build needed).
+      # Triggered whenever a new blob lands in the documents container via Event Grid.
+      - name: Build and push ingestion job image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: app/backend/Dockerfile.job
+          push: true
+          tags: |
+            acraoairagdevimjsi0.azurecr.io/ingestion-job:latest
+            acraoairagdevimjsi0.azurecr.io/ingestion-job:${{ github.sha }}

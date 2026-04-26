@@ -32,6 +32,9 @@ dependencies = [
     "aiohttp>=3.10.0",
     "aiofiles>=24.1.0",
 
+    # CLI .env loading (prepdocs.py)
+    "python-dotenv>=1.0.0",
+
     # Templating (prompts)
     "jinja2>=3.1.4",
 

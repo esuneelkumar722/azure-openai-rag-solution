@@ -214,3 +214,52 @@ resource "azurerm_role_assignment" "dev_doc_intel" {
   role_definition_name = "Cognitive Services User"
   principal_id         = var.user_object_id
 }
+
+# ============================================================
+# Event-driven ingestion — Container Apps Job + Event Grid
+# ============================================================
+
+module "ingestion_job" {
+  source = "./modules/ingestion_job"
+
+  resource_group_name          = azurerm_resource_group.main.name
+  location                     = var.location
+  container_app_environment_id = module.container_apps.environment_id
+  job_name                     = "job-ingestion-${var.environment}"
+  registry_server              = module.container_registry.login_server
+  managed_identity_id          = module.container_apps.managed_identity_id
+  managed_identity_client_id   = module.container_apps.managed_identity_client_id
+  storage_account_id           = module.storage.storage_account_id
+  storage_account_name         = module.storage.storage_account_name
+  storage_connection_string    = module.storage.primary_connection_string
+  documents_container_name     = "documents"
+  app_env_vars                 = local.app_env_vars
+  tags                         = local.tags
+}
+
+# Storage Queue RBAC — the managed identity needs to read and process queue messages
+resource "azurerm_role_assignment" "mi_queue_reader" {
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Queue Data Reader"
+  principal_id         = local.mi_principal_id
+}
+
+resource "azurerm_role_assignment" "mi_queue_processor" {
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Queue Data Message Processor"
+  principal_id         = local.mi_principal_id
+}
+
+resource "azurerm_role_assignment" "dev_queue_reader" {
+  count                = local.assign_to_user ? 1 : 0
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Queue Data Reader"
+  principal_id         = var.user_object_id
+}
+
+resource "azurerm_role_assignment" "dev_queue_processor" {
+  count                = local.assign_to_user ? 1 : 0
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Queue Data Message Processor"
+  principal_id         = var.user_object_id
+}

@@ -1,0 +1,26 @@
+# Ingestion Job Dockerfile — runs job_runner.py as a Container Apps Job.
+# Much simpler than the main Dockerfile: Python only, no Node/frontend build.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install deps (same requirements.txt as the web app — consistent environment)
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# PyMuPDF for figure image extraction (multimodal feature)
+RUN pip install --no-cache-dir "pymupdf>=1.24.0"
+
+# azure-storage-queue for reading Event Grid events from the trigger queue
+RUN pip install --no-cache-dir "azure-storage-queue>=12.10.0"
+
+COPY app/backend/ ./
+
+RUN adduser --disabled-password --gecos "" appuser && chown -R appuser /app
+USER appuser
+
+# Runs once per triggered event, then exits
+CMD ["python", "ingestion/job_runner.py"]

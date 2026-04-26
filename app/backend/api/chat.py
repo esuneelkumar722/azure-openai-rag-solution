@@ -20,6 +20,9 @@ async def chat_stream(
         openai_client=request.app.state.openai_client,
         settings=request.app.state.settings,
         user_id=user_id,
+        # session_id wires Cosmos DB history — None when not provided or feature is off
+        session_id=body.session_id if request.app.state.settings.use_chat_history_cosmos else None,
+        conversation_store=getattr(request.app.state, "conversation_store", None),
     )
     return StreamingResponse(
         approach.run(body.messages, body.overrides),

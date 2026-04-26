@@ -72,9 +72,12 @@ async def get_current_user(
     """
     FastAPI dependency — returns the authenticated user's ID.
 
-    When USE_AUTHENTICATION=false: returns "" (guest, shared documents).
-    When USE_AUTHENTICATION=true: validates the Bearer token and returns oid.
-    Raise 401 if token is missing or invalid.
+    USE_AUTHENTICATION=false:          always returns "" (anonymous guest).
+    USE_AUTHENTICATION=true:
+      - Token present and valid:       returns oid from token.
+      - Token missing or invalid:
+          ENABLE_UNAUTHENTICATED_ACCESS=true  → returns "" (anonymous allowed).
+          ENABLE_UNAUTHENTICATED_ACCESS=false → raises 401.
     """
     settings = request.app.state.settings
 
@@ -82,10 +85,17 @@ async def get_current_user(
         return ""
 
     if credentials is None:
+        # No token supplied — check if anonymous access is permitted
+        if settings.enable_unauthenticated_access:
+            return ""
         raise HTTPException(status_code=401, detail="Authorization header required")
 
     auth_helper: AuthHelper = request.app.state.auth_helper
     try:
         return auth_helper.get_user_id(credentials.credentials)
     except AuthenticationError as exc:
+        # Invalid / expired token — honour the unauthenticated access flag
+        if settings.enable_unauthenticated_access:
+            logger.warning("Token validation failed, falling back to anonymous: %s", exc)
+            return ""
         raise HTTPException(status_code=401, detail=str(exc))

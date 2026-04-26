@@ -9,9 +9,10 @@ from azure.storage.blob.aio import BlobServiceClient
 from core.config import Settings
 from ingestion.blob_manager import BlobManager
 from ingestion.chunker import chunk_pages
-from ingestion.document_parser import DocumentParser
+from ingestion.document_parser import DocumentParser, FigureMetadata
 from ingestion.embedder import embed_chunks
 from ingestion.indexer import ensure_index, upsert_chunks
+from ingestion.models import DocumentPage
 from openai import AsyncAzureOpenAI
 
 logger = logging.getLogger(__name__)
@@ -22,10 +23,10 @@ class IngestionPipeline:
     Orchestrates the full document ingestion flow:
 
       1. Upload raw file to Blob Storage
-      2. Parse with Azure Document Intelligence → list of DocumentPage
-      3. (Optional) Enrich pages with figure descriptions via Content Understanding
-      4. Chunk each page into token-sized pieces → list of DocumentChunk
-      5. Generate embeddings for every chunk (batched, with retry)
+      2. Parse with Azure Document Intelligence → pages + figure metadata
+      3. (Optional) Describe figures via Azure Content Understanding, append to pages
+      4. Chunk each page into token-sized pieces
+      5. Generate embeddings (batched, with retry)
       6. Upsert chunks into Azure AI Search
 
     Each step is deliberately separate so failures are easy to diagnose and retry.
@@ -51,8 +52,6 @@ class IngestionPipeline:
         """
         Ingests a single file end-to-end.
         Returns the number of chunks indexed.
-        user_id: if set, chunks are only retrievable by that user (ACL).
-                 Empty string means the document is shared / visible to all.
         """
         filename = file_path.name
         logger.info("Starting ingestion for '%s'", filename)
@@ -60,25 +59,23 @@ class IngestionPipeline:
         # Step 1 — Upload to blob storage
         file_bytes = file_path.read_bytes()
         source_url = await self._blob_manager.upload(filename, file_bytes)
-
         doc_id = hashlib.md5(filename.encode()).hexdigest()[:12]
 
-        # Step 2 — Parse
+        # Step 2 — Parse (returns pages AND figure metadata)
         logger.info("Parsing '%s' with Document Intelligence", filename)
-        pages = await self._parser.parse(file_bytes)
-        logger.info("Extracted %d pages from '%s'", len(pages), filename)
+        pages, figures = await self._parser.parse(file_bytes)
+        logger.info("Extracted %d pages, %d figures from '%s'", len(pages), len(figures), filename)
 
-        # Step 3 — Multimodal: enrich pages with figure descriptions (feature-flagged)
-        if self._settings.use_multimodal and self._settings.azure_content_understanding_endpoint:
-            pages = await self._enrich_with_figures(pages, file_bytes)
+        # Step 3 — Multimodal: append figure descriptions to page content (feature-flagged)
+        if (
+            self._settings.use_multimodal
+            and self._settings.azure_content_understanding_endpoint
+            and figures
+        ):
+            pages = await self._enrich_with_figures(pages, figures, file_bytes)
 
         # Step 4 — Chunk
-        chunks = chunk_pages(
-            pages=pages,
-            title=filename,
-            source_url=source_url,
-            doc_id=doc_id,
-        )
+        chunks = chunk_pages(pages=pages, title=filename, source_url=source_url, doc_id=doc_id)
         for chunk in chunks:
             chunk.user_id = user_id
         logger.info("Created %d chunks from '%s'", len(chunks), filename)
@@ -99,21 +96,69 @@ class IngestionPipeline:
         logger.info("Ingestion complete for '%s': %d chunks indexed.", filename, len(chunks))
         return len(chunks)
 
-    async def _enrich_with_figures(self, pages, file_bytes: bytes):
-        """Appends Content Understanding figure descriptions to page content."""
+    async def _enrich_with_figures(
+        self,
+        pages: list[DocumentPage],
+        figures: list[FigureMetadata],
+        file_bytes: bytes,
+    ) -> list[DocumentPage]:
+        """
+        Crops figure images from the document using their bounding polygons,
+        sends each to Azure Content Understanding, and appends the description
+        to the page content so figures become searchable text.
+        """
         from azure.identity.aio import DefaultAzureCredential
         from ingestion.figure_processor import ContentUnderstandingProcessor
 
+        # Extract image bytes for each figure using PyMuPDF if available
+        figure_images: list[tuple[int, bytes]] = []
+        try:
+            import fitz  # PyMuPDF
+
+            doc = fitz.open(stream=file_bytes, filetype="pdf")
+            for fig in figures:
+                page_idx = fig.page_number - 1
+                if page_idx >= len(doc):
+                    continue
+                page = doc[page_idx]
+                if not fig.polygon:
+                    continue
+                # Convert polygon points (inches) to PDF points (1 inch = 72 points)
+                xs = [p[0] * 72 for p in fig.polygon]
+                ys = [p[1] * 72 for p in fig.polygon]
+                rect = fitz.Rect(min(xs), min(ys), max(xs), max(ys))
+                clip = page.get_pixmap(clip=rect, dpi=150)
+                figure_images.append((fig.page_number, clip.tobytes("png")))
+            doc.close()
+        except ImportError:
+            logger.warning(
+                "PyMuPDF (fitz) not installed — figure images cannot be extracted. "
+                "Install with: pip install pymupdf"
+            )
+            return pages
+
+        if not figure_images:
+            return pages
+
         credential = DefaultAzureCredential()
         try:
-            # ContentUnderstandingProcessor is instantiated here for future use.
-            # In production, figure images extracted by Document Intelligence are
-            # passed to describe_figures(). Logging confirms the feature is active.
-            ContentUnderstandingProcessor(
+            processor = ContentUnderstandingProcessor(
                 endpoint=self._settings.azure_content_understanding_endpoint,
                 credential=credential,
             )
-            logger.info("Multimodal enrichment enabled — figure descriptions will be appended to pages.")
+            descriptions = await processor.describe_figures(figure_images)
+            logger.info("Got %d figure descriptions from Content Understanding", len(descriptions))
         finally:
             await credential.close()
-        return pages
+
+        # Append each description to the correct page
+        page_map = {p.page_number: p for p in pages}
+        for desc in descriptions:
+            if desc.page_number in page_map:
+                existing = page_map[desc.page_number].content
+                page_map[desc.page_number] = DocumentPage(
+                    page_number=desc.page_number,
+                    content=existing + f"\n[Figure: {desc.description}]",
+                )
+
+        return list(page_map.values())

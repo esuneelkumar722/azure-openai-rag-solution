@@ -1,35 +1,55 @@
+import logging
+from dataclasses import dataclass, field
+
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.ai.documentintelligence.models import AnalyzeDocumentRequest, DocumentTable
 from ingestion.models import DocumentPage
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class FigureMetadata:
+    """A figure extracted from a document — page number and its bounding polygon."""
+    page_number: int
+    # Polygon points as [(x1,y1), (x2,y2), ...] in inches from top-left
+    polygon: list[tuple[float, float]] = field(default_factory=list)
+    caption: str = ""
 
 
 class DocumentParser:
     """
     Parses documents using Azure Document Intelligence v4 prebuilt-layout model.
 
-    Handles PDF, Word (.docx), Excel (.xlsx), and PowerPoint (.pptx).
-    Tables are converted to pipe-delimited text and appended to the page they appear on.
-    This means one parser handles all formats — no local fallback parsers needed.
+    Handles PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and HTML.
+    Tables are converted to pipe-delimited text and appended to their page.
+    Figures are identified and returned as FigureMetadata for optional multimodal processing.
     """
 
     def __init__(self, client: DocumentIntelligenceClient) -> None:
         self._client = client
 
-    async def parse(self, file_bytes: bytes) -> list[DocumentPage]:
+    async def parse(
+        self, file_bytes: bytes
+    ) -> tuple[list[DocumentPage], list[FigureMetadata]]:
+        """
+        Returns (pages, figures).
+        figures is empty when the document has no detected figures.
+        """
         poller = await self._client.begin_analyze_document(
             "prebuilt-layout",
             AnalyzeDocumentRequest(bytes_source=file_bytes),
         )
         result = await poller.result()
 
-        # Collect text lines per page number
+        # Collect text lines per page
         pages: dict[int, list[str]] = {}
         for page in result.pages or []:
             page_num = page.page_number
             lines = [line.content for line in (page.lines or [])]
             pages[page_num] = lines
 
-        # Append tables to the page they belong to, as readable text
+        # Append tables
         for table in result.tables or []:
             page_num = (
                 table.bounding_regions[0].page_number
@@ -38,11 +58,32 @@ class DocumentParser:
             )
             pages.setdefault(page_num, []).append(self._table_to_text(table))
 
-        return [
+        # Collect figure metadata for optional multimodal enrichment
+        figures: list[FigureMetadata] = []
+        for figure in result.figures or []:
+            if not figure.bounding_regions:
+                continue
+            region = figure.bounding_regions[0]
+            caption = ""
+            for cap in figure.caption.content.split() if figure.caption else []:
+                caption += cap + " "
+            figures.append(
+                FigureMetadata(
+                    page_number=region.page_number,
+                    polygon=[(p.x, p.y) for p in (region.polygon or [])],
+                    caption=caption.strip(),
+                )
+            )
+
+        if figures:
+            logger.info("Found %d figures in document", len(figures))
+
+        doc_pages = [
             DocumentPage(page_number=num, content="\n".join(lines))
             for num, lines in sorted(pages.items())
-            if lines  # skip empty pages
+            if lines
         ]
+        return doc_pages, figures
 
     @staticmethod
     def _table_to_text(table: DocumentTable) -> str:

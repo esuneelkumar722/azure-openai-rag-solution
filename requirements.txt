@@ -41,5 +41,11 @@ azure-monitor-opentelemetry>=1.6.0
 # Feature: Cosmos DB chat history
 azure-cosmos>=4.7.0
 
+# Event-driven ingestion job — reads BlobCreated events from Storage Queue
+azure-storage-queue>=12.10.0
+
 # Feature: Azure Speech
 azure-cognitiveservices-speech>=1.40.0
+
+# CLI tooling (prepdocs.py loads .env file)
+python-dotenv>=1.0.0
