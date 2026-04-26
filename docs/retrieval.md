@@ -1,0 +1,417 @@
+# Retrieval Pipeline
+
+This page explains how a user's question becomes a grounded, streamed answer — every step from the HTTP request arriving at the API to the final citation being sent to the browser.
+
+---
+
+## The Complete Flow
+
+```
+User types: "What dental coverage is included in the health plans?"
+                              │
+                              ▼
+                    POST /chat/stream
+                    {
+                      "messages": [
+                        {"role":"user","content":"What health plans exist?"},
+                        {"role":"assistant","content":"Zava offers two plans..."},
+                        {"role":"user","content":"What dental coverage is included?"}
+                      ],
+                      "session_id": "abc-123"
+                    }
+                              │
+                              ▼
+              ┌───────────────────────────────┐
+              │  api/chat.py                  │
+              │  JWT validation               │
+              │  Creates RAGApproach()        │
+              │  Returns StreamingResponse    │
+              └───────────────┬───────────────┘
+                              │
+                              ▼
+              ┌───────────────────────────────┐
+              │  rag/approach.py — 9 steps    │
+              └───────────────────────────────┘
+                              │
+              ┌───────────────┼────────────────────────────┐
+              ▼               ▼                            ▼
+    Load history       Rewrite query               Retrieve sources
+    (Cosmos DB)        (rag/query_rewriter.py)     (rag/retriever.py)
+                              │                            │
+                              │                            ▼
+                              │                   Azure AI Search
+                              │                   (hybrid + semantic)
+                              │                            │
+                              └────────────────────────────┘
+                                                           │
+                              ┌────────────────────────────┘
+                              ▼
+              ┌───────────────────────────────┐
+              │  Build grounded system prompt │
+              │  (rag/prompts/system.jinja2)  │
+              └───────────────┬───────────────┘
+                              │
+                              ▼
+              ┌───────────────────────────────┐
+              │  Azure OpenAI GPT-5.1         │
+              │  streaming=True               │
+              │  stream_options include_usage │
+              └───────────────┬───────────────┘
+                              │
+              NDJSON stream yields:
+              1. {"type":"thoughts",...}
+              2. {"type":"delta","content":"Northwind"}
+              3. {"type":"delta","content":" Health"}
+              ...
+              N. {"type":"citations",[...]}
+              N+1. {"type":"usage",...}
+```
+
+---
+
+## Step 1: JWT Validation (`api/chat.py` + `core/authentication.py`)
+
+Before the RAG pipeline runs, the request is authenticated. The `get_current_user` dependency is declared on the endpoint:
+
+```python
+# api/chat.py
+@router.post("/chat/stream")
+async def chat_stream(
+    request: Request,
+    body: ChatRequest,
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> StreamingResponse:
+```
+
+FastAPI automatically calls `get_current_user(request)` before the handler body runs.
+
+When `USE_AUTHENTICATION=false`: returns `UserContext(user_id="", groups=[])` — no validation.
+
+When `USE_AUTHENTICATION=true`: reads the `Authorization: Bearer <token>` header, fetches Entra ID's public signing keys from `https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys`, validates the RS256 signature, and extracts the `oid` (stable user identifier) and `groups` claims.
+
+The resulting `UserContext` carries through the entire pipeline and is used in Step 3 to filter search results.
+
+---
+
+## Step 2: History Loading (Optional — `chat_history/cosmos.py`)
+
+If `USE_CHAT_HISTORY_COSMOS=true` and a `session_id` was provided in the request, the conversation history for that session is loaded from Cosmos DB and prepended to the messages list.
+
+```python
+# rag/approach.py
+if self._session_id and self._conversation_store and self._settings.use_chat_history_cosmos:
+    stored = await self._conversation_store.get_history(self._session_id)
+    if stored:
+        messages = stored + list(messages)  # history + current turn
+```
+
+**Why this matters:** Without history loading, the query rewriter in the next step has no context to rewrite the follow-up question. With it, the full conversation is available even if the user refreshes the page or starts a new browser session.
+
+When `USE_CHAT_HISTORY_COSMOS=false`: the client sends the full conversation history in every request (the `messages` array). The system still supports multi-turn — the client just manages the history instead of the server.
+
+---
+
+## Step 3: Query Rewriting (`rag/query_rewriter.py`)
+
+Multi-turn conversations contain follow-up questions that reference previous context:
+
+```
+Turn 1:  "What health plans are available?"
+Turn 2:  "What about dental?"         ← ambiguous: dental coverage in health plans
+Turn 3:  "Does it cover crowns?"      ← "it" = the dental coverage
+```
+
+Without rewriting, searching Azure AI Search for "Does it cover crowns?" returns irrelevant results because "it" has no meaning in isolation.
+
+**The rewriting process:**
+
+```python
+# rag/query_rewriter.py
+async def rewrite(self, messages: list[Message]) -> str:
+    template = self._env.get_template("query_rewrite.jinja2")
+    prompt = template.render(
+        history=messages[:-1],   # all previous turns
+        question=messages[-1].content  # current question
+    )
+    response = await self._openai.chat.completions.create(
+        model=settings.azure_openai_chat_deployment,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0,      # deterministic: same input → same output
+        max_tokens=150,
+    )
+    return response.choices[0].message.content.strip()
+    # → "Does Northwind Health Plus dental coverage include crown procedures?"
+```
+
+The Jinja2 template (`rag/prompts/query_rewrite.jinja2`) formats the conversation history and instructs GPT to output only the standalone query — no explanation, no preamble.
+
+The rewritten query is shown in the "thoughts" panel in the UI so users can see what the system searched for.
+
+**Single-turn:** If the conversation has only one message, rewriting is skipped. There is nothing to resolve.
+
+**When disabled:** If `USE_QUERY_REWRITING=false`, the raw user message is used as the search query.
+
+---
+
+## Step 4: Hybrid Retrieval (`rag/retriever.py`)
+
+The (possibly rewritten) query is sent to Azure AI Search using hybrid search — BM25 keyword search and HNSW vector search combined.
+
+### 4a: Query Embedding
+
+First, the query itself is embedded using the same model used during ingestion:
+
+```python
+# rag/retriever.py — _embed()
+response = await self._openai.embeddings.create(
+    input=query,
+    model=settings.azure_openai_embedding_deployment,  # "text-embedding-3-large"
+)
+return response.data[0].embedding  # 3072 floats
+```
+
+This vector represents the semantic meaning of the question.
+
+### 4b: Hybrid Search Request
+
+The search sends both a text query and a vector query simultaneously:
+
+```python
+# rag/retriever.py — search()
+params = {
+    "search_text": query,            # BM25 text search
+    "vector_queries": [
+        VectorizedQuery(
+            vector=embedding,
+            k_nearest_neighbors=overrides.top_k * 2,  # over-fetch for ranker
+            fields=IndexFields.EMBEDDING,
+        )
+    ],
+    "top": overrides.top_k,          # final number of results (default 5)
+    "query_type": QueryType.SEMANTIC,
+    "semantic_configuration_name": "default",
+    "select": ["id","content","title","source_url","page_number"],
+}
+```
+
+`k_nearest_neighbors=top_k * 2` means if `top_k=5`, the vector search fetches 10 candidates. This over-fetching gives the semantic ranker more options to choose from, improving final result quality.
+
+### 4c: ACL Filter
+
+When `ENFORCE_ACCESS_CONTROL=true`, an OData filter is added to the search:
+
+```python
+# rag/retriever.py
+if settings.enforce_access_control and user_id:
+    conditions = [
+        f"user_id eq '{user_id}'",  # user's own uploaded docs
+        "user_id eq ''",            # shared/org docs
+    ]
+    for group_id in user_groups:
+        conditions.append(f"groups/any(g: g eq '{group_id}')")
+    params["filter"] = " or ".join(conditions)
+    # Example: "user_id eq 'abc' or user_id eq '' or groups/any(g: g eq 'hr-group-id')"
+```
+
+Azure AI Search applies this filter **before** ranking. No matter how relevant a chunk is, if it fails the ACL filter, it does not appear in results.
+
+### 4d: Semantic Ranker
+
+With `query_type=QueryType.SEMANTIC`, Azure AI Search:
+1. Runs BM25 and vector search to get N candidates
+2. Passes each candidate through the semantic ranker cross-encoder model
+3. Returns results ordered by `@search.reranker_score` (0.0 to 4.0)
+
+The semantic ranker reads the query and the passage together to judge relevance — much more accurate than BM25 or vector scores alone.
+
+```python
+results.append(SearchResult(
+    id=doc["id"],
+    content=doc["content"],
+    title=doc.get("title", ""),
+    source_url=doc.get("source_url", ""),
+    score=doc.get("@search.score", 0.0),               # BM25/RRF score
+    reranker_score=doc.get("@search.reranker_score"),  # semantic ranker score (0-4)
+))
+```
+
+---
+
+## Step 5: Building the Grounded System Prompt
+
+The system prompt is assembled using a Jinja2 template (`rag/prompts/system.jinja2`):
+
+```jinja2
+{# rag/prompts/system.jinja2 #}
+You are an intelligent assistant helping users find information from technical documents.
+
+Rules you must follow:
+- Answer using ONLY the information in the SOURCES section below.
+- If the answer is not in the sources, say: "I don't have information about that."
+- Cite every piece of information with [SOURCE_ID] immediately after the sentence.
+- Be concise. Use bullet points for lists.
+
+SOURCES:
+{% for source in sources %}
+[{{ source.id }}]: {{ source.content }}
+
+{% endfor %}
+```
+
+The retrieved chunks are rendered into this template as the `sources` variable. The complete system prompt — including all source text — is sent to GPT along with the conversation history.
+
+**This is the "grounding" in RAG:** The model is explicitly told to only use the provided sources. If GPT would otherwise make up an answer, it instead says it doesn't know. The citations (`[SOURCE_ID]`) in the response are matched against the actual source IDs to create the citation links.
+
+---
+
+## Step 6: Streaming GPT Response
+
+```python
+# rag/approach.py
+stream = await self._openai.chat.completions.create(
+    model=settings.azure_openai_chat_deployment,  # "gpt-5.1"
+    messages=[
+        {"role": "system", "content": system_prompt},  # grounded instructions + sources
+        *[{"role": m.role, "content": m.content} for m in messages],  # conversation
+    ],
+    temperature=overrides.temperature,   # 0.3 default — focused but not robotic
+    stream=True,
+    stream_options={"include_usage": True},  # get token counts in final chunk
+)
+
+full_response = ""
+prompt_tokens = completion_tokens = 0
+
+async for chunk in stream:
+    # Content chunks: yield each token to the browser immediately
+    if chunk.choices and chunk.choices[0].delta.content:
+        delta = chunk.choices[0].delta.content
+        full_response += delta
+        yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
+
+    # Final chunk: contains usage stats
+    if chunk.usage:
+        prompt_tokens = chunk.usage.prompt_tokens
+        completion_tokens = chunk.usage.completion_tokens
+```
+
+`stream_options={"include_usage": True}` tells Azure OpenAI to include a `usage` object in the final stream chunk. Without this, you cannot get accurate token counts from a streaming request.
+
+The browser receives each `delta` line immediately and appends it to the displayed text — this is why the response appears character-by-character rather than all at once.
+
+---
+
+## Step 7: Emitting Citations with Relevance Scores
+
+After GPT finishes streaming, citations are emitted:
+
+```python
+# rag/approach.py
+citations = [
+    Citation(
+        id=r.id,
+        title=r.title,
+        url=r.source_url,
+        snippet=r.content[:300],
+        relevance_pct=round((r.reranker_score / 4.0) * 100) if r.reranker_score else 0,
+    )
+    for r in search_results
+]
+yield CitationsStreamChunk(citations=citations).model_dump_json() + "\n"
+```
+
+`relevance_pct` normalises the semantic reranker score (0.0–4.0) to a percentage:
+- Score 3.8 → 95% relevant
+- Score 2.4 → 60% relevant
+- Score 0.8 → 20% relevant
+
+The frontend shows these as colour-coded badges on each citation:
+- Green: ≥ 70%
+- Amber: 40–70%
+- Grey: < 40%
+
+---
+
+## Step 8: Token Usage and Cost Reporting
+
+```python
+# rag/approach.py
+cost = (prompt_tokens / 1_000_000) * 3.75 + (completion_tokens / 1_000_000) * 15.00
+yield UsageStreamChunk(
+    prompt_tokens=prompt_tokens,
+    completion_tokens=completion_tokens,
+    total_tokens=prompt_tokens + completion_tokens,
+    estimated_cost_usd=round(cost, 6),
+    chunks_retrieved=len(search_results),
+).model_dump_json() + "\n"
+```
+
+Pricing constants are documented in `rag/approach.py` and should be updated when Azure OpenAI pricing changes. The formula is straightforward: `(tokens / 1,000,000) × price_per_million`.
+
+The frontend displays this as a small bar under each response:
+```
+🔤 1,559 tokens   💰 $0.007814 est.   📄 5 sources retrieved
+```
+
+---
+
+## Step 9: OTel Metrics + Cosmos Save
+
+After the response is complete, two things happen:
+
+**Custom metrics are emitted to App Insights:**
+```python
+_metric_prompt_tokens.add(prompt_tokens, {"model": settings.azure_openai_chat_deployment})
+_metric_completion_tokens.add(completion_tokens)
+_metric_chunks_retrieved.record(len(search_results))
+_metric_reranker_score.record(avg_reranker_score)
+_metric_estimated_cost_usd.record(cost)
+```
+
+These appear as custom metrics in Application Insights, queryable via KQL:
+```kql
+customMetrics
+| where name == "rag.estimated_cost_usd"
+| summarize total_cost=sum(value) by bin(timestamp, 1h)
+| render timechart
+```
+
+**The turn is saved to Cosmos DB** (if `USE_CHAT_HISTORY_COSMOS=true`):
+```python
+await self._conversation_store.save_turn(
+    session_id=self._session_id,
+    user_message=messages[-1].content,
+    assistant_message=full_response,
+)
+```
+
+---
+
+## Retrieval Modes
+
+The `retrieval_mode` override controls which search methods are active:
+
+| Mode | BM25 | Vector | Best for |
+|------|------|--------|---------|
+| `"hybrid"` (default) | ✓ | ✓ | Most queries — combines strengths of both |
+| `"text"` | ✓ | ✗ | Exact term matching, product codes, specific names |
+| `"vectors"` | ✗ | ✓ | Conceptual questions, paraphrases, semantic meaning |
+
+Change the mode in a specific request:
+```json
+POST /chat/stream
+{
+  "messages": [...],
+  "overrides": {
+    "retrieval_mode": "text",
+    "use_semantic_ranker": false,
+    "top_k": 10
+  }
+}
+```
+
+Or change the default system-wide in `.env`:
+```bash
+# No env var — the default is always "hybrid" with semantic ranker enabled
+# Override per-request in the request body
+```

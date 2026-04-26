@@ -1,0 +1,639 @@
+# Codebase Guide
+
+This page walks through the code from the entry point outward, explaining every key file, how they connect, and how a request travels through the system. Read this when you want to understand how the codebase is organised or when you need to find where a particular behaviour is implemented.
+
+---
+
+## Entry Point: `app/backend/main.py`
+
+Every Python application has one file where execution starts. Ours is `main.py`:
+
+```python
+# app/backend/main.py
+import uvicorn
+from app import create_app
+
+app = create_app()
+
+if __name__ == "__main__":
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+```
+
+When you run `python main.py`, this file:
+1. Calls `create_app()` to build the FastAPI application
+2. Starts uvicorn (the ASGI web server) on port 8000
+
+In production (Docker), the `CMD` in `Dockerfile` runs this same file:
+```dockerfile
+CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+```
+
+---
+
+## Application Factory: `app/backend/app.py`
+
+`create_app()` is the **application factory** — the function that assembles all parts of the FastAPI application:
+
+```python
+# app/backend/app.py
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="Azure OpenAI RAG Solution",
+        version="0.1.0",
+        lifespan=lifespan,           # ← startup/shutdown logic
+    )
+
+    # CORS for local frontend development
+    app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], ...)
+
+    # Register all API route handlers
+    app.include_router(health_router)
+    app.include_router(config_router)
+    app.include_router(auth_router)
+    app.include_router(chat_router)
+    app.include_router(content_router)
+    app.include_router(upload_router)
+    app.include_router(documents_router)
+    app.include_router(feedback_router)
+    app.include_router(speech_router)
+    app.include_router(history_router)
+
+    # Serve the React build (production only — the /static folder exists after Docker build)
+    if _STATIC_DIR.exists():
+        app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True))
+
+    return app
+```
+
+**Why a factory function instead of a global app object?**
+The factory pattern makes testing easier — each test can create a fresh application instance with different settings, without sharing state between tests. The integration tests in `tests/integration/test_chat_api.py` use `create_app()` directly with mocked Azure clients.
+
+---
+
+## Startup and Shutdown: `core/azure_clients.py`
+
+When the application starts, it needs to create connections to Azure services. It would be expensive to create a new connection for every incoming request. Instead, we create all Azure SDK clients **once at startup** and store them on `app.state`.
+
+This is done via FastAPI's **lifespan** pattern:
+
+```python
+# core/azure_clients.py
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    # ── STARTUP ──────────────────────────────────────────────────────────────
+    _setup_telemetry(app)                          # configure App Insights
+
+    credential = DefaultAzureCredential()          # uses az login locally, managed identity in prod
+
+    app.state.settings = settings                  # Pydantic settings (reads .env)
+    app.state.openai_client = AsyncAzureOpenAI(...)
+    app.state.search_client = SearchClient(...)
+    app.state.index_client = SearchIndexClient(...)
+    app.state.blob_client = BlobServiceClient(...)
+    app.state.status_store = IngestionStatusStore(...)  # Table Storage
+    app.state.feedback_store = FeedbackStore(...)       # Table Storage
+
+    if settings.use_chat_history_cosmos:
+        app.state.conversation_store = CosmosConversationStore(...)
+    if settings.use_authentication:
+        app.state.auth_helper = AuthHelper(...)
+
+    yield  # ← application runs here, handling requests
+
+    # ── SHUTDOWN ─────────────────────────────────────────────────────────────
+    await app.state.search_client.close()
+    await app.state.index_client.close()
+    await app.state.blob_client.close()
+    await credential.close()
+```
+
+**Key insight:** Everything in `app.state` is shared across all requests. This is safe because the Azure SDK clients are stateless for reads (they don't hold conversation-level state). Connections are pooled internally by the SDK.
+
+Each API endpoint accesses these clients via `request.app.state`:
+```python
+search_client = request.app.state.search_client
+```
+
+---
+
+## Configuration: `core/config.py`
+
+All application settings come from environment variables, read by **Pydantic Settings**:
+
+```python
+# core/config.py
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=_find_env_file(), ...)
+
+    # Azure service endpoints (required — app won't start without these)
+    azure_openai_endpoint: str
+    azure_search_endpoint: str
+    azure_storage_account: str
+    azure_document_intelligence_endpoint: str
+
+    # Feature flags (all optional with sensible defaults)
+    use_vectors: bool = True
+    use_semantic_ranker: bool = True
+    use_authentication: bool = False
+    use_chat_history_cosmos: bool = False
+    ...
+
+settings = Settings()  # reads .env on import
+```
+
+`_find_env_file()` walks up the directory tree to find `.env`, so the application works whether started from `app/backend/` or the project root.
+
+**How to add a new setting:** Add a field to `Settings`, add it to `.env.sample`, and add it to `infra/variables-feature-flags.tf` + `infra/locals-app-env.tf` so Terraform can inject it.
+
+---
+
+## Route Handlers: `api/*.py`
+
+Each file in `api/` handles a group of related endpoints. They all follow the same pattern:
+
+```python
+# Pattern used in every api/*.py file
+router = APIRouter()
+
+@router.post("/some-endpoint")
+async def handler(
+    request: Request,
+    body: SomeRequestModel,
+    user: Annotated[UserContext, Depends(get_current_user)],  # auth dependency
+) -> ResponseModel:
+    # Access shared resources from app.state
+    some_client = request.app.state.some_client
+    settings = request.app.state.settings
+
+    # Business logic here
+    result = await some_client.do_something(...)
+    return ResponseModel(...)
+```
+
+**The `get_current_user` dependency** is FastAPI's dependency injection system at work. Every endpoint that needs authentication declares `user: Annotated[UserContext, Depends(get_current_user)]`. FastAPI automatically calls `get_current_user(request)` before the handler runs, validates the JWT, and injects the `UserContext` (containing `user_id` and `groups`). When `USE_AUTHENTICATION=false`, it returns an empty `UserContext` without any validation.
+
+---
+
+## Authentication: `core/authentication.py`
+
+Two key components:
+
+**`AuthHelper`** — validates JWT tokens from Entra ID:
+```python
+class AuthHelper:
+    def get_user_context(self, token: str) -> UserContext:
+        signing_key = self._jwks_client.get_signing_key_from_jwt(token)
+        payload = jwt.decode(token, signing_key.key, algorithms=["RS256"], ...)
+        return UserContext(
+            user_id=payload["oid"],          # stable Azure AD object ID
+            groups=payload.get("groups", []) # Azure AD group memberships
+        )
+```
+
+**`UserContext`** — what every request carries:
+```python
+@dataclass
+class UserContext:
+    user_id: str = ""         # empty = anonymous
+    groups: list[str] = []    # Azure AD group IDs
+```
+
+The `UserContext` flows from the route handler into the RAG pipeline, where it is used to filter search results by document ownership.
+
+---
+
+## The RAG Pipeline: A Request Walks Through
+
+Here is a complete walkthrough of what happens when a user sends: `"What health insurance plans are available?"`
+
+### Step 1: HTTP arrives at `api/chat.py`
+
+```python
+# api/chat.py
+@router.post("/chat/stream")
+async def chat_stream(request: Request, body: ChatRequest,
+                      user: Annotated[UserContext, Depends(get_current_user)]):
+    approach = RAGApproach(
+        search_client=request.app.state.search_client,
+        openai_client=request.app.state.openai_client,
+        settings=request.app.state.settings,
+        user_id=user.user_id,
+        user_groups=user.groups,
+        session_id=body.session_id,
+        conversation_store=request.app.state.conversation_store,
+    )
+    return StreamingResponse(approach.run(body.messages, body.overrides),
+                             media_type="application/x-ndjson")
+```
+
+The handler creates a `RAGApproach` object with the user's identity and returns a `StreamingResponse`. FastAPI streams the response as the async generator yields lines.
+
+### Step 2: `RAGApproach.run()` in `rag/approach.py`
+
+The approach orchestrates 9 steps, yielding NDJSON lines as it goes:
+
+```python
+# rag/approach.py (simplified)
+async def run(self, messages, overrides) -> AsyncGenerator[str, None]:
+
+    # 1. Load conversation history (if Cosmos enabled + session_id provided)
+    if self._session_id and self._conversation_store:
+        stored = await self._conversation_store.get_history(self._session_id)
+        messages = stored + list(messages)
+
+    # 2. Rewrite query (if multi-turn and USE_QUERY_REWRITING=true)
+    if use_rewriting and len(messages) > 1:
+        query = await self._query_rewriter.rewrite(messages)
+        # yield thought step showing the rewritten query
+    else:
+        query = messages[-1].content
+
+    yield ThoughtsStreamChunk(thoughts=[...]).model_dump_json() + "\n"
+
+    # 3. Retrieve from Azure AI Search
+    search_results = await self._retriever.search(query, overrides,
+                                                   user_id=self._user_id,
+                                                   user_groups=self._user_groups)
+
+    # 4. Build grounded system prompt
+    system_prompt = jinja_env.get_template("system.jinja2").render(sources=search_results)
+
+    # 5. Stream GPT response
+    stream = await self._openai.chat.completions.create(
+        model=settings.azure_openai_chat_deployment,
+        messages=[{"role":"system","content":system_prompt}, ...messages],
+        stream=True,
+        stream_options={"include_usage": True},  # get token counts
+    )
+    full_response = ""
+    async for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            full_response += chunk.choices[0].delta.content
+            yield DeltaStreamChunk(content=chunk.choices[0].delta.content).model_dump_json() + "\n"
+        if chunk.usage:
+            prompt_tokens, completion_tokens = chunk.usage.prompt_tokens, chunk.usage.completion_tokens
+
+    # 6. Emit citations with relevance scores
+    citations = [Citation(id=r.id, title=r.title, url=r.source_url,
+                          relevance_pct=round((r.reranker_score/4.0)*100)) for r in search_results]
+    yield CitationsStreamChunk(citations=citations).model_dump_json() + "\n"
+
+    # 7. Emit usage and cost
+    cost = (prompt_tokens/1_000_000)*3.75 + (completion_tokens/1_000_000)*15.00
+    yield UsageStreamChunk(prompt_tokens=prompt_tokens, ..., estimated_cost_usd=cost).model_dump_json() + "\n"
+
+    # 8. Emit custom OTel metrics (visible in App Insights)
+    _metric_prompt_tokens.add(prompt_tokens)
+    _metric_chunks_retrieved.record(len(search_results))
+    _metric_estimated_cost_usd.record(cost)
+
+    # 9. Save turn to Cosmos DB
+    if self._session_id and self._conversation_store:
+        await self._conversation_store.save_turn(self._session_id,
+                                                   messages[-1].content,
+                                                   full_response)
+```
+
+### Step 3: Query Rewriting in `rag/query_rewriter.py`
+
+```python
+# rag/query_rewriter.py
+class QueryRewriter:
+    async def rewrite(self, messages: list[Message]) -> str:
+        template = self._env.get_template("query_rewrite.jinja2")
+        prompt = template.render(history=messages[:-1], question=messages[-1].content)
+        response = await self._openai.chat.completions.create(
+            model=settings.azure_openai_chat_deployment,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0,      # deterministic rewriting
+            max_tokens=150,
+        )
+        return response.choices[0].message.content.strip()
+```
+
+The Jinja2 template (`rag/prompts/query_rewrite.jinja2`) formats the conversation history and asks GPT to produce a standalone search query.
+
+### Step 4: Hybrid Retrieval in `rag/retriever.py`
+
+```python
+# rag/retriever.py
+class Retriever:
+    async def search(self, query: str, overrides: RAGOverrides,
+                     user_id: str = "", user_groups: list[str] = []) -> list[SearchResult]:
+
+        # Generate query embedding for vector search
+        embedding = await self._embed(query)
+        vector_queries = [VectorizedQuery(vector=embedding, k_nearest_neighbors=overrides.top_k*2,
+                                          fields=IndexFields.EMBEDDING)]
+
+        params = {
+            "search_text": query,           # BM25 text search
+            "vector_queries": vector_queries,  # vector search
+            "top": overrides.top_k,
+            "query_type": QueryType.SEMANTIC,  # enables semantic ranker
+            "semantic_configuration_name": "default",
+        }
+
+        # ACL filter: user sees their own docs + shared docs + group docs
+        if settings.enforce_access_control and user_id:
+            conditions = [f"user_id eq '{user_id}'", "user_id eq ''"]
+            for g in user_groups:
+                conditions.append(f"groups/any(g: g eq '{g}')")
+            params["filter"] = " or ".join(conditions)
+
+        results = []
+        async for doc in await self._search.search(**params):
+            results.append(SearchResult(
+                id=doc["id"], content=doc["content"],
+                title=doc.get("title", ""), source_url=doc.get("source_url", ""),
+                score=doc.get("@search.score", 0.0),
+                reranker_score=doc.get("@search.reranker_score"),
+            ))
+        return results
+```
+
+---
+
+## The Ingestion Pipeline: `ingestion/pipeline.py`
+
+When a document enters the system (via any of the 4 ingestion paths), `IngestionPipeline.ingest_file()` orchestrates 6 steps:
+
+```python
+# ingestion/pipeline.py
+class IngestionPipeline:
+    async def ingest_file(self, file_path: Path, user_id: str = "") -> int:
+        filename = file_path.name
+
+        # Status: pending → processing → completed/failed
+        if self._status:
+            await self._status.set_processing(filename, user_id=user_id)
+
+        try:
+            return await self._ingest(file_path, filename, user_id)
+        except Exception as exc:
+            if self._status:
+                await self._status.set_failed(filename, str(exc), user_id=user_id)
+            raise
+
+    async def _ingest(self, file_path, filename, user_id) -> int:
+        # Step 1: Upload original file to Blob Storage (for source links in UI)
+        file_bytes = file_path.read_bytes()
+        source_url = await self._blob_manager.upload(filename, file_bytes)
+
+        # Step 2: Parse with Azure Document Intelligence
+        pages, figures = await self._parser.parse(file_bytes)
+
+        # Step 3: Multimodal enrichment (if USE_MULTIMODAL=true)
+        if settings.use_multimodal and figures:
+            pages = await self._enrich_with_figures(pages, figures, file_bytes)
+
+        # Step 4: Split into chunks
+        chunks = chunk_pages(pages=pages, title=filename, source_url=source_url, ...)
+        for chunk in chunks:
+            chunk.user_id = user_id
+
+        # Step 5: Generate embeddings (batched, with retry)
+        chunks = await embed_chunks(client=self._openai, chunks=chunks, ...)
+
+        # Step 6: Upsert to Azure AI Search
+        if self._index_client:
+            await ensure_index(self._index_client, settings.azure_search_index_name)
+        await upsert_chunks(self._search_client, chunks)
+
+        if self._status:
+            await self._status.set_completed(filename, chunks=len(chunks), user_id=user_id)
+        return len(chunks)
+```
+
+Each step is a separate module:
+- `ingestion/document_parser.py` → Step 2
+- `ingestion/chunker.py` → Step 4
+- `ingestion/embedder.py` → Step 5
+- `ingestion/indexer.py` → Step 6
+- `ingestion/blob_manager.py` → Step 1
+
+---
+
+## Data Models: `models/`
+
+**`models/chat.py`** defines all streaming chunk types:
+
+```python
+class DeltaStreamChunk(BaseModel):    # GPT response token
+    type: Literal["delta"] = "delta"
+    content: str
+
+class CitationsStreamChunk(BaseModel):  # source references
+    type: Literal["citations"] = "citations"
+    citations: list[Citation]
+
+class UsageStreamChunk(BaseModel):    # token usage + cost
+    type: Literal["usage"] = "usage"
+    prompt_tokens: int
+    completion_tokens: int
+    estimated_cost_usd: float
+    chunks_retrieved: int
+
+class ThoughtsStreamChunk(BaseModel): # query rewriting + retrieval info
+    type: Literal["thoughts"] = "thoughts"
+    thoughts: list[ThoughtStep]
+```
+
+**`models/search.py`** defines the search index field names as constants:
+
+```python
+class IndexFields:
+    ID = "id"
+    CONTENT = "content"
+    TITLE = "title"
+    SOURCE_URL = "source_url"
+    PAGE_NUMBER = "page_number"
+    EMBEDDING = "embedding"
+    USER_ID = "user_id"
+    GROUPS = "groups"
+```
+
+Using constants instead of string literals prevents typos from silently failing. If you mistype `IndexFields.CONTNET`, Python raises `AttributeError` immediately. If you mistype `"contnet"` in a string, you only discover the bug at runtime.
+
+---
+
+## How to Find Anything
+
+| Question | Look in |
+|----------|---------|
+| How does the app start? | `main.py` → `app.py` → `core/azure_clients.py` (lifespan) |
+| Where is a specific endpoint? | `api/*.py` (each file = one endpoint group) |
+| How is configuration read? | `core/config.py` (Pydantic Settings from `.env`) |
+| How does authentication work? | `core/authentication.py` (AuthHelper + UserContext) |
+| How does the RAG pipeline work? | `rag/approach.py` (orchestrator, 9 steps) |
+| How does search work? | `rag/retriever.py` (hybrid search + ACL filter) |
+| How does query rewriting work? | `rag/query_rewriter.py` + `rag/prompts/query_rewrite.jinja2` |
+| How are documents parsed? | `ingestion/document_parser.py` (Doc Intelligence wrapper) |
+| How are chunks created? | `ingestion/chunker.py` (tiktoken-based splitting) |
+| How are embeddings generated? | `ingestion/embedder.py` (batched, with retry) |
+| How does the search index get updated? | `ingestion/indexer.py` (schema + upsert) |
+| How does event-driven ingestion work? | `ingestion/job_runner.py` (Container Apps Job entry point) |
+| How is status tracked? | `ingestion/status_store.py` (Azure Table Storage) |
+| How is user feedback stored? | `ingestion/feedback_store.py` (Azure Table Storage) |
+| How does conversation history work? | `chat_history/cosmos.py` (Cosmos DB) |
+| What are the streaming chunk types? | `models/chat.py` |
+| What are the search index field names? | `models/search.py` |
+| How do tests work? | `tests/unit/` (no Azure), `tests/integration/` (mocked Azure) |
+
+---
+
+## Adding a New Feature
+
+The typical pattern for adding a new feature to this codebase:
+
+**1. Add a feature flag** in `core/config.py`:
+```python
+use_my_feature: bool = False
+```
+
+**2. Add Terraform variable** in `infra/variables-feature-flags.tf`:
+```hcl
+variable "use_my_feature" {
+  type    = bool
+  default = false
+}
+```
+
+**3. Map it to an env var** in `infra/locals-app-env.tf`:
+```hcl
+USE_MY_FEATURE = tostring(var.use_my_feature)
+```
+
+**4. Add to `.env.sample`**:
+```
+USE_MY_FEATURE=false
+```
+
+**5. Create the endpoint** in a new `api/my_feature.py` file, register in `app.py`.
+
+**6. Add tests** in `tests/unit/` or `tests/integration/`.
+
+**7. Add documentation** in `docs/features.md`.
+
+Following this pattern ensures every feature is:
+- Toggleable without code changes
+- Documented
+- Testable
+- Deployable via Terraform
+
+---
+
+## The Test Suite
+
+### Running Tests
+
+```bash
+# Run everything
+pytest tests/ -v
+
+# Unit tests only (fast, no Azure needed)
+pytest tests/unit -v
+
+# Integration tests only (mocked Azure clients)
+pytest tests/integration -v
+
+# Using the Makefile
+make test-unit
+make test-integration
+make test
+```
+
+### Test Files
+
+**`tests/unit/test_chunker.py` — 7 tests**
+
+Tests the token-aware chunking logic in `ingestion/chunker.py`:
+- Short text produces exactly 1 chunk
+- Long text splits into multiple chunks
+- Each chunk stays within `MAX_CHUNK_TOKENS` (512)
+- Consecutive chunks share `OVERLAP_TOKENS` (50) tokens
+- Chunk IDs are unique within a document
+- Chunk metadata (title, source_url, page_number) is correctly set
+- Re-chunking the same document produces identical IDs (stable for upsert)
+
+These tests run without any Azure services — they only use `tiktoken` and local Python.
+
+**`tests/unit/test_config.py` — 3 tests**
+
+Tests `core/config.py` (Pydantic Settings):
+- All feature flags have the documented defaults
+- Feature flags can be overridden via environment variables
+- Model deployment names default to current recommended models (`gpt-5.1`, `text-embedding-3-large`)
+
+**`tests/unit/test_document_parser.py` — 4 tests**
+
+Tests `DocumentParser._table_to_text()` in `ingestion/document_parser.py`:
+- Basic 2-column table converts to pipe-delimited rows
+- Empty cells produce the correct empty string
+- Single-cell table works
+- Empty table returns empty string
+
+These tests use mock objects that replicate the Document Intelligence SDK's table structure — no API calls needed.
+
+**`tests/integration/test_chat_api.py` — 5 tests**
+
+Tests the `/chat/stream` endpoint via `httpx.AsyncClient` with all Azure services mocked:
+- `GET /health` returns 200 with correct body
+- `GET /config` returns all expected feature flags
+- `POST /chat/stream` returns `Content-Type: application/x-ndjson`
+- The stream emits `thoughts` → `delta` → `citations` in the correct order
+- Empty `messages` array returns 422 (Pydantic validation)
+- Citations in the response contain `url` and `title` fields
+
+**How the mocking works:** The `client` fixture in `conftest.py` creates a real FastAPI app via `create_app()` but injects fake `SearchClient`, `AsyncAzureOpenAI`, and `BlobServiceClient` into `app.state` before tests run. The mocked OpenAI client returns a fixed streaming response; the mocked search client returns a fixed document. No real Azure subscription is needed.
+
+```python
+# Simplified example of how integration test mocking works
+app = create_app()
+app.state.search_client = AsyncMock()    # fake Azure AI Search
+app.state.openai_client = AsyncMock()    # fake Azure OpenAI
+app.state.openai_client.chat.completions.create = AsyncMock(
+    return_value=mock_stream_that_yields("This is a test answer.")
+)
+
+async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    response = await client.post("/chat/stream", json={...})
+    # assert on the NDJSON response
+```
+
+### How to Add a New Test
+
+**For a unit test** (testing a pure function with no Azure dependency):
+
+Create a file in `tests/unit/test_my_module.py`:
+```python
+# tests/unit/test_my_module.py
+from ingestion.my_module import my_function
+
+def test_basic_case():
+    result = my_function("input")
+    assert result == "expected"
+```
+
+**For an integration test** (testing an endpoint with mocked Azure):
+
+Add a new test function to `tests/integration/test_chat_api.py` or create a new file:
+```python
+@pytest.mark.asyncio
+async def test_my_endpoint(client):
+    response = await client.get("/my-new-endpoint")
+    assert response.status_code == 200
+    assert response.json()["key"] == "expected_value"
+```
+
+The `client` fixture from `conftest.py` is automatically injected — it provides a fully functional FastAPI test client with mocked Azure services.
+
+### What Is NOT Tested
+
+The unit and integration tests intentionally avoid:
+- Real Azure API calls (slow, requires credentials, costs money)
+- Document Intelligence parsing of real PDFs
+- Actual embedding generation
+- Live Cosmos DB or Table Storage operations
+
+These are tested manually during development and verified by the integration test suite that checks the contract between components (correct NDJSON format, correct Pydantic validation, etc.) without testing the Azure services themselves.

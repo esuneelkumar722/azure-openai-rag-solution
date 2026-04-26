@@ -1,354 +1,250 @@
 # Azure OpenAI RAG Solution
 
-A production-grade, enterprise-ready Retrieval-Augmented Generation (RAG) application built on Azure. Designed as a portfolio project demonstrating end-to-end AI engineering skills — from document ingestion to streaming chat responses, with enterprise features including authentication, per-user access control, and observability.
+**Ask questions in plain English. Get answers grounded in your documents.**
 
-> **Live demo:** Deploy in ~15 minutes with `terraform apply` → `python prepdocs.py` → open the URL.
+This is a production-grade enterprise Retrieval-Augmented Generation (RAG) platform built entirely on Azure. You bring your documents — PDFs, Word files, spreadsheets, presentations. The system ingests them, understands their content, and lets your team ask questions as naturally as they would to a colleague.
+
+Unlike a simple chatbot that answers from its training data, this system **only answers from your documents**. Every response cites the exact source passages that were used. If the answer is not in your documents, the system says so instead of making something up.
+
+---
+
+## What This System Does
+
+```
+                    YOUR DOCUMENTS
+              (PDF, Word, Excel, PowerPoint)
+                           │
+                           ▼
+        ┌─────────────────────────────────────┐
+        │         INGESTION PIPELINE          │
+        │  Azure Document Intelligence v4      │
+        │  → token-aware chunking             │
+        │  → vector embeddings (3072 dims)    │
+        │  → Azure AI Search index            │
+        └─────────────────────────────────────┘
+                           │
+                           ▼
+        ┌─────────────────────────────────────┐
+        │         QUERY PIPELINE              │
+        │  User: "What is our PTO policy?"    │
+        │  → query rewriting (multi-turn)     │
+        │  → hybrid search (keyword + vector) │
+        │  → semantic re-ranking              │
+        │  → GPT-5.1 generates grounded answer│
+        │  → answer streams token by token    │
+        └─────────────────────────────────────┘
+                           │
+                           ▼
+        "Employees receive 15 days of PTO per year,
+         accruing at 1.25 days per month [employee_handbook.pdf · 94%]"
+```
 
 ---
 
 ## Architecture
 
 ```mermaid
-graph TB
-    subgraph Frontend["Frontend — React 19 + TypeScript + Fluent UI"]
-        UI[Chat UI\nstreaming NDJSON]
-        LB[Login Button\nMSAL optional]
+flowchart TB
+    subgraph Ingestion["Document Ingestion (4 paths)"]
+        direction LR
+        Upload["CLI / Upload API / Blob drop / AI Search Indexer"]
+        DocIntel["Azure Document Intelligence v4\nprebuilt-layout model"]
+        Chunker["Token-Aware Chunker\n512 tokens · 50-token overlap · tiktoken"]
+        Embedder["Azure OpenAI Embeddings\ntext-embedding-3-large · 3072 dims"]
+        Upload --> DocIntel --> Chunker --> Embedder
     end
 
-    subgraph Backend["Backend — Python 3.12 + FastAPI"]
-        CHAT[POST /chat/stream]
-        UPLOAD[POST /upload]
-        CONTENT[GET /content/filename]
-        HISTORY[GET /history/session]
-        CONFIG[GET /config\nfeature flags]
+    subgraph Index["Azure AI Search Index"]
+        BM25["BM25 Text Search"]
+        Vector["HNSW Vector Search\ncosine similarity"]
+        Semantic["Semantic Ranker\nMicrosoft cross-encoder"]
     end
 
-    subgraph RAG["RAG Pipeline"]
-        QR[Query Rewriter\nJinja2 + GPT-4o]
-        RET[Retriever\nHybrid BM25 + Vector\nSemantic Ranker]
-        GEN[Generator\nGPT-4o streaming]
+    subgraph Backend["FastAPI Backend (Azure Container Apps)"]
+        Auth["JWT Validation · Entra ID\nUserContext: user_id + groups"]
+        Rewrite["Query Rewriter\nJinja2 prompt · GPT-5.1"]
+        Retriever["Hybrid Retriever\nOData ACL filter"]
+        Generator["GPT-5.1 Streaming\ngrounded system prompt"]
     end
 
-    subgraph Ingestion["Ingestion Pipeline — prepdocs.py / upload"]
-        DI[Azure Document\nIntelligence v4\nPDF Word Excel PPTX]
-        CHUNK[Token-aware\nChunker\n512 tokens 50 overlap]
-        EMBED[Azure OpenAI\ntext-embedding-3-large\n3072 dims]
-        IDX[Azure AI Search\nIndexer]
-    end
-
-    subgraph Azure["Azure Services"]
-        OAI[Azure OpenAI\ngpt-4o]
-        SEARCH[Azure AI Search\nStandard S1\nHybrid + Semantic]
-        BLOB[Azure Blob Storage\nDocuments + Images]
-        DOCINT[Azure Document\nIntelligence]
-        COSMOS[Azure Cosmos DB\nChat History optional]
-        ACR[Azure Container\nRegistry]
-        CA[Azure Container\nApps]
-        MI[Managed Identity\nNo secrets]
-        APPI[Application Insights\nOpenTelemetry]
-    end
-
-    UI -->|NDJSON stream| CHAT
-    CHAT --> QR --> RET --> GEN
-    RET -->|Hybrid search| SEARCH
-    GEN -->|GPT-4o| OAI
-    CHAT -->|Save turn optional| COSMOS
-    CONTENT -->|Stream private blob| BLOB
-
-    DI --> CHUNK --> EMBED --> IDX
-    IDX --> SEARCH
-    EMBED --> OAI
-    DI --> DOCINT
-    IDX --> BLOB
-
-    Backend -->|Managed Identity| MI
-    MI --> OAI & SEARCH & BLOB & DOCINT & COSMOS
-
-    CA --> Backend
-    ACR --> CA
-    APPI -.->|Traces| Backend
+    Embedder --> Index
+    User["User Question"] --> Auth --> Rewrite --> Retriever
+    Retriever --> BM25 & Vector --> Semantic --> Generator
+    Generator -->|"NDJSON stream\nthoughts → delta → citations → usage"| Browser["Browser"]
 ```
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| Backend | Python 3.12 · FastAPI · Pydantic v2 · Uvicorn |
-| Frontend | React 19 · TypeScript · Vite · Fluent UI v9 |
-| LLM | Azure OpenAI — GPT-4o (`2024-11-20`) |
-| Embeddings | Azure OpenAI — text-embedding-3-large (3072 dims) |
-| Search | Azure AI Search — Hybrid BM25 + Vector + Semantic Ranker |
-| Document parsing | Azure Document Intelligence v4 — `prebuilt-layout` |
-| Image understanding | Azure Content Understanding *(feature-flagged)* |
-| Chat history | Azure Cosmos DB — Serverless *(feature-flagged)* |
-| Authentication | Microsoft Entra ID + MSAL *(feature-flagged)* |
-| Observability | Azure Application Insights + OpenTelemetry |
-| Infrastructure | Terraform — modular, one module per Azure service |
-| Containers | Docker → Azure Container Registry → Azure Container Apps |
-
----
-
-## Feature Flags
-
-Every optional feature is off by default and enabled with a single environment variable. No code changes needed.
-
-| Flag | Default | What it enables |
-|------|---------|----------------|
-| `USE_VECTORS` | `true` | Vector embeddings in search |
-| `USE_SEMANTIC_RANKER` | `true` | Semantic re-ranking of results |
-| `USE_QUERY_REWRITING` | `true` | Rewrites follow-up questions before search |
-| `USE_AUTHENTICATION` | `false` | Entra ID login via MSAL |
-| `ENFORCE_ACCESS_CONTROL` | `false` | Per-user document privacy (requires auth) |
-| `USE_USER_UPLOAD` | `false` | Upload documents through the UI |
-| `USE_CHAT_HISTORY_COSMOS` | `false` | Persist conversations to Cosmos DB |
-| `USE_MULTIMODAL` | `false` | Image/figure extraction via Content Understanding |
-| `USE_SPEECH_INPUT` | `false` | Browser microphone input |
-| `USE_SPEECH_OUTPUT` | `false` | Azure Speech text-to-speech |
-| `USE_APPLICATION_INSIGHTS` | `true` | OpenTelemetry tracing to App Insights |
-| `USE_LANGUAGE_PICKER` | `false` | Multi-language UI |
-
----
-
-## Prerequisites
-
-- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) — `az login`
-- [Terraform](https://developer.hashicorp.com/terraform/install) ≥ 1.9
-- Python 3.12
-- Node.js 22
 
 ---
 
 ## Quick Start
 
-### 1. Deploy Azure Infrastructure
-
 ```bash
-cd infra
+# Clone the repository
+git clone https://github.com/esuneelkumar722/azure-openai-rag-solution.git
+cd azure-openai-rag-solution
 
-# Create terraform.tfvars with your Azure AD object ID
-# (grants your az login the same RBAC roles as the Container App)
-cat > terraform.tfvars <<EOF
-user_object_id = "$(az ad signed-in-user show --query id -o tsv)"
-EOF
+# 1. Deploy all Azure infrastructure
+cd infra && terraform init && terraform apply
 
-terraform init
-terraform apply
+# 2. Configure your environment
+cp .env.sample .env   # fill in values from terraform output
+
+# 3. Index your documents
+cd ../app/backend && python prepdocs.py --dir ../../data/
+
+# 4. Start the application
+python main.py                              # API server on :8000
+cd ../frontend && npm install && npm run dev  # UI on :5173
 ```
 
-### 2. Configure Environment
+Open `http://localhost:5173` — the chat interface is ready.
 
-```bash
-# Copy the sample and fill in values from Terraform outputs
-cp .env.sample .env
-
-# Auto-fill from Terraform outputs
-terraform output -json | python3 -c "
-import json, sys
-data = json.load(sys.stdin)
-mapping = {
-    'AZURE_OPENAI_ENDPOINT': 'openai_endpoint',
-    'AZURE_SEARCH_ENDPOINT': 'search_endpoint',
-    'AZURE_STORAGE_ACCOUNT': 'storage_account_name',
-    'AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT': 'document_intelligence_endpoint',
-    'APPLICATIONINSIGHTS_CONNECTION_STRING': 'app_insights_connection_string',
-}
-for env_key, tf_key in mapping.items():
-    if tf_key in data:
-        print(f'{env_key}={data[tf_key][\"value\"]}')
-" >> .env
-```
-
-### 3. Ingest Documents
-
-```bash
-cd app/backend
-pip install -e "../../.[cosmos]"
-
-# Ingest all PDFs in the data/ folder
-python prepdocs.py --dir ../../data/
-
-# Or a single file
-python prepdocs.py --file path/to/document.pdf
-```
-
-### 4. Run Locally
-
-```bash
-# Terminal 1 — Backend (http://localhost:8000)
-cd app/backend
-python main.py
-
-# Terminal 2 — Frontend (http://localhost:5173)
-cd app/frontend
-npm install && npm run dev
-```
-
-### 5. Deploy to Azure Container Apps
-
-```bash
-# Build image directly in ACR (no local Docker required)
-az acr build \
-  --registry $(terraform -chdir=infra output -raw container_registry_server | cut -d. -f1) \
-  --image backend:latest \
-  --file app/backend/Dockerfile \
-  .
-
-# Update the Container App to use the new image
-REGISTRY=$(terraform -chdir=infra output -raw container_registry_server)
-az containerapp update \
-  --name ca-aoairag-dev \
-  --resource-group rg-aoairag-dev \
-  --image "$REGISTRY/backend:latest"
-```
+→ Full walkthrough: [Getting Started](docs/getting-started.md)
 
 ---
 
-## Project Structure
+## Features
+
+**Core RAG:**
+- Hybrid search combining BM25 keyword matching + vector semantic search (RRF fusion)
+- Semantic ranker re-ranks results using Azure AI Search's cross-encoder model
+- Multi-turn query rewriting preserves context across follow-up questions
+- NDJSON streaming — GPT response appears token-by-token, not all at once
+
+**Document Ingestion:**
+- 4 ingestion paths: CLI bulk load, user upload via API, automatic event-driven (Event Grid → Container Apps Job), Azure AI Search integrated vectorization
+- Azure Document Intelligence v4 handles PDF, Word, Excel, PowerPoint — tables converted to searchable text
+- Ingestion status tracked in Azure Table Storage (pending → processing → completed/failed)
+
+**Enterprise Features (all optional via feature flags):**
+- Entra ID authentication with MSAL
+- Document-level ACL: per-user and Azure AD group-based access control
+- Cosmos DB server-side conversation history
+- User feedback (thumbs up/down) stored and queryable for evaluation
+- Speech TTS via Azure Neural TTS REST API
+- Multimodal: figure descriptions via Azure Content Understanding
+
+**Observability:**
+- Application Insights + OpenTelemetry auto-instrumentation
+- Custom metrics: `rag.prompt_tokens`, `rag.completion_tokens`, `rag.chunks_retrieved`, `rag.estimated_cost_usd`
+- Per-response token count and USD cost estimate shown in UI
+
+**Safety:**
+- CI safety gate: 21 adversarial scenarios on every push (ContentSafety + ProtectedMaterial + CodeVulnerability)
+- Pre-release adversarial audit: Azure AI Foundry AdversarialSimulator generates 50-100 AI-crafted attack prompts
+
+**CI/CD:**
+- 6-job GitHub Actions pipeline: lint → tests → safety gate → terraform → build → deploy
+- GitHub OIDC authentication — zero client secrets, no app registration required
+- Rollback by SHA tag: every image tagged with git commit hash
+
+---
+
+## Documentation
+
+| | |
+|---|---|
+| **New to RAG?** | Start with [Concepts](docs/concepts.md) — RAG, embeddings, hybrid search, streaming — no assumed knowledge |
+| **Want to run it now?** | [Getting Started](docs/getting-started.md) — working in 10 minutes |
+| **Reading the code?** | [Codebase Guide](docs/codebase.md) — entry point, request flow, every key file explained |
+| **What Azure services?** | [Azure Services Reference](docs/azure-services.md) — every service: SKU, cost, official docs |
+| **Ingestion deep dive** | [Ingestion Pipeline](docs/ingestion.md) — all 4 ingestion paths, 6 pipeline steps |
+| **Query deep dive** | [Retrieval Pipeline](docs/retrieval.md) — question to grounded answer, every step with code |
+| **Enabling features** | [Feature Flags](docs/features.md) — all 12 flags: theory, code, enable, verify |
+| **Auth, groups & ACL** | [Authentication](docs/authentication.md) — JWT, app registrations (step-by-step), OIDC, ACL |
+| **Deploying to Azure** | [Deployment Guide](docs/deployment.md) — Terraform, CI/CD, OIDC bootstrap, rollback |
+| **Evaluating quality** | [Evaluation](docs/evaluation.md) — groundedness, relevance, adversarial safety |
+| **API endpoints** | [API Reference](docs/api-reference.md) — all 12 endpoints with curl examples |
+| **Something broken?** | [Troubleshooting](docs/troubleshooting.md) — every real error encountered with exact fixes |
+
+---
+
+## Repository Layout
 
 ```
 azure-openai-rag-solution/
 ├── app/
 │   ├── backend/
-│   │   ├── api/            # FastAPI route handlers
-│   │   │   ├── auth.py     # GET /auth_setup — MSAL config
-│   │   │   ├── chat.py     # POST /chat/stream — RAG streaming
-│   │   │   ├── content.py  # GET /content/{file} — serve documents
-│   │   │   ├── history.py  # GET/DELETE /history/{session}
-│   │   │   └── upload.py   # POST /upload — ingest user files
-│   │   ├── chat_history/
-│   │   │   └── cosmos.py   # Cosmos DB conversation store
+│   │   ├── api/              One .py file per endpoint group
+│   │   │   ├── chat.py       POST /chat/stream
+│   │   │   ├── upload.py     POST /upload
+│   │   │   ├── documents.py  GET/DELETE /documents
+│   │   │   ├── history.py    GET/DELETE /history + export
+│   │   │   ├── feedback.py   POST /feedback
+│   │   │   ├── speech.py     POST /speech
+│   │   │   ├── content.py    GET /content/{file}
+│   │   │   ├── auth.py       GET /auth_setup
+│   │   │   ├── health.py     GET /health
+│   │   │   └── config_endpoint.py  GET /config
 │   │   ├── core/
-│   │   │   ├── authentication.py  # Entra ID JWT validation
-│   │   │   ├── azure_clients.py   # Lifespan — client initialisation
-│   │   │   └── config.py          # Pydantic Settings + feature flags
+│   │   │   ├── config.py     All settings + feature flags (Pydantic Settings)
+│   │   │   ├── azure_clients.py  Lifespan: creates Azure clients on startup
+│   │   │   └── authentication.py JWT validation + UserContext
 │   │   ├── ingestion/
-│   │   │   ├── blob_manager.py      # Blob Storage upload/download
-│   │   │   ├── chunker.py           # Token-aware text splitting
-│   │   │   ├── document_parser.py   # Document Intelligence wrapper
-│   │   │   ├── embedder.py          # Batched embeddings with retry
-│   │   │   ├── figure_processor.py  # Content Understanding for images
-│   │   │   ├── indexer.py           # AI Search index + upsert
-│   │   │   └── pipeline.py          # Ingestion orchestrator
-│   │   ├── models/
-│   │   │   ├── chat.py    # Request/response + stream chunk types
-│   │   │   └── search.py  # SearchResult + IndexFields constants
+│   │   │   ├── pipeline.py   Orchestrator — runs all 6 steps
+│   │   │   ├── document_parser.py  Azure Doc Intelligence wrapper
+│   │   │   ├── chunker.py    Token-aware text splitting
+│   │   │   ├── embedder.py   Batch embedding with retry
+│   │   │   ├── indexer.py    Azure AI Search schema + upsert
+│   │   │   ├── blob_manager.py  Blob Storage operations
+│   │   │   ├── figure_processor.py  Content Understanding for images
+│   │   │   ├── status_store.py  Table Storage status tracking
+│   │   │   ├── feedback_store.py  Table Storage feedback
+│   │   │   ├── job_runner.py  Entry point for Container Apps Job
+│   │   │   ├── models.py     DocumentPage, DocumentChunk dataclasses
+│   │   │   └── retry.py      Exponential backoff utility
 │   │   ├── rag/
-│   │   │   ├── approach.py       # RAG pipeline orchestrator
-│   │   │   ├── prompts/          # Jinja2 templates
-│   │   │   ├── query_rewriter.py # Multi-turn query rewriting
-│   │   │   └── retriever.py      # Hybrid search + ACL filter
-│   │   ├── Dockerfile    # Multi-stage: Node (frontend) + Python
-│   │   ├── app.py        # FastAPI factory
-│   │   ├── main.py       # Uvicorn entry point
-│   │   └── prepdocs.py   # Document ingestion CLI
+│   │   │   ├── approach.py   RAG orchestrator (9 steps)
+│   │   │   ├── retriever.py  Hybrid search + ACL filter
+│   │   │   ├── query_rewriter.py  Multi-turn query rewriting
+│   │   │   └── prompts/      Jinja2 templates
+│   │   │       ├── system.jinja2        Grounding prompt
+│   │   │       └── query_rewrite.jinja2 Rewriting prompt
+│   │   ├── chat_history/
+│   │   │   └── cosmos.py     Cosmos DB conversation store
+│   │   ├── models/
+│   │   │   ├── chat.py       ChatRequest, StreamChunk types, UsageStreamChunk
+│   │   │   └── search.py     SearchResult, IndexFields constants
+│   │   ├── main.py           Entry point — starts uvicorn server
+│   │   ├── app.py            FastAPI factory — registers all routers
+│   │   ├── Dockerfile        Multi-stage: Node (frontend) + Python (backend)
+│   │   └── prepdocs.py       CLI for bulk document ingestion
 │   └── frontend/
 │       └── src/
-│           ├── api/        # HTTP client + TypeScript models
-│           ├── auth/       # MSAL configuration
-│           ├── components/ # LoginButton, CitationCard
-│           └── pages/      # Chat streaming UI
-├── evals/
-│   ├── evaluate.py         # Azure AI Evaluation SDK runner
-│   └── ground_truth.jsonl  # Ground truth Q&A pairs
+│           ├── api/           HTTP client (api.ts) + TypeScript models
+│           ├── auth/          MSAL configuration
+│           ├── components/    LoginButton, etc.
+│           ├── pages/Chat.tsx Streaming chat UI
+│           └── utils/         Session history (localStorage)
 ├── infra/
-│   ├── modules/            # One Terraform module per Azure service
-│   │   ├── container_apps/
-│   │   ├── container_registry/
-│   │   ├── cosmos/
+│   ├── modules/              One Terraform module per Azure service
+│   │   ├── openai/           Azure OpenAI + model deployments
+│   │   ├── search/           Azure AI Search service
+│   │   ├── storage/          Blob Storage + containers
 │   │   ├── document_intelligence/
-│   │   ├── monitoring/
-│   │   ├── openai/
-│   │   ├── search/
-│   │   └── storage/
-│   ├── main.tf                    # Resources + RBAC assignments
-│   ├── variables-feature-flags.tf # One variable per feature flag
-│   └── locals-app-env.tf          # Maps Terraform outputs → app env vars
+│   │   ├── container_registry/
+│   │   ├── container_apps/   Web app + federated OIDC credential
+│   │   ├── ingestion_job/    Container Apps Job + Event Grid + Queue
+│   │   ├── monitoring/       Log Analytics + App Insights
+│   │   ├── cosmos/           Cosmos DB (optional)
+│   │   └── ai_foundry/       AI Foundry Hub + Project (optional)
+│   ├── main.tf               Root module — calls all modules + RBAC
+│   ├── variables.tf          Input variables
+│   ├── variables-feature-flags.tf  Feature flag variables
+│   └── locals-app-env.tf     Maps Terraform outputs → Container App env vars
+├── evals/
+│   ├── evaluate.py           Quality evaluation (groundedness + relevance)
+│   ├── safety_evaluate.py    Safety evaluation (manual + adversarial)
+│   ├── ground_truth.jsonl    Q&A pairs for quality evaluation
+│   └── adversarial_scenarios.jsonl  21 curated attack scenarios
+├── scripts/
+│   └── setup_vectorization.py  Creates AI Search Indexer + Skillset
 ├── tests/
-│   ├── unit/        # Chunker, parser, config tests (no Azure needed)
-│   └── integration/ # /chat/stream contract tests with mocked Azure
-├── data/            # Sample documents for ingestion
-├── .env.sample      # All environment variables documented
-└── docker-compose.yml
-```
-
----
-
-## Running Tests
-
-```bash
-# Unit tests (no Azure subscription required)
-pytest tests/unit -v
-
-# Integration tests (mocked Azure clients)
-pytest tests/integration -v
-
-# All tests with coverage
-pytest --cov=app/backend --cov-report=term-missing
-```
-
----
-
-## Running the Evaluation
-
-```bash
-pip install "azure-ai-evaluation>=1.0.0"
-
-# Start the backend first, then:
-python evals/evaluate.py \
-  --endpoint http://localhost:8000 \
-  --azure-openai-endpoint $AZURE_OPENAI_ENDPOINT
-```
-
-Scores each answer against the ground truth using:
-- **Groundedness** — does the answer stick to the retrieved sources?
-- **Relevance** — does the answer address the question?
-
----
-
-## Enabling Authentication (Entra ID)
-
-Authentication is off by default. To enable it on your own Azure subscription:
-
-1. Create two app registrations in Azure Entra ID:
-   - **Frontend app** — SPA, redirect URI: `https://<your-app-url>`
-   - **Backend app** — expose API with scope `access_as_user`
-
-2. Update `terraform.tfvars`:
-   ```hcl
-   use_authentication    = true
-   enforce_access_control = true   # optional: per-user document privacy
-   azure_client_app_id  = "<frontend-app-client-id>"
-   azure_server_app_id  = "<backend-app-client-id>"
-   azure_tenant_id      = "<your-tenant-id>"
-   ```
-
-3. `terraform apply` — the Container App is automatically updated with the new env vars.
-
----
-
-## Teardown
-
-```bash
-cd infra
-terraform destroy
-```
-
-All resources are in a single resource group (`rg-aoairag-dev`). Destroy takes ~5 minutes.
-
----
-
-## Key Design Decisions
-
-| Decision | Why |
-|----------|-----|
-| Azure Document Intelligence only — no local parsers | One code path, cloud-native, handles PDF/Word/Excel/PPTX identically |
-| `DefaultAzureCredential` everywhere — no API keys | Managed Identity in prod, `az login` in dev. Zero secrets in code |
-| Hybrid search (BM25 + vector + semantic ranker) | Better precision than any single method alone |
-| 512-token chunks, 50-token overlap (tiktoken cl100k_base) | Matches text-embedding-3-large tokenizer exactly |
-| Stable chunk IDs (MD5 of filename + index) | Re-ingesting a document upserts existing chunks — no duplicates |
-| Azure Content Understanding (not Azure AI Vision) | AI Vision retires September 2026 |
-| Azure AI Evaluation SDK (not Prompt Flow) | Prompt Flow retired April 2026 |
-| GPT-4o model name as env var | One-line swap when GPT-4o retires September 2026 |
-| Feature flags via Pydantic Settings | No code changes to enable/disable features — toggle in `.env` or `terraform.tfvars` |
+│   ├── unit/                 14 unit tests (no Azure needed)
+│   └── integration/          5 integration tests (mocked Azure clients)
+├── data/                     Sample documents for testing
+├── .github/workflows/
+│   ├── ci.yml                6-job CI/CD pipeline
+│   └── safety_adversarial.yml  Manual pre-release safety audit
+├── .env.sample               All environment variables documented
+├── pyrightconfig.json        Python type checker config (import resolution)
+└── Makefile                  Common commands (make build, make deploy, etc.)

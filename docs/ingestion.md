@@ -1,0 +1,375 @@
+# Document Ingestion Pipeline
+
+The ingestion pipeline is the process that transforms your raw documents into searchable, embeddable knowledge. This page explains every step in detail, all four ways documents can enter the system, and when to use each approach.
+
+---
+
+## Overview
+
+At the end of ingestion, each document is broken into overlapping text chunks. Every chunk has:
+- Its original text content (for BM25 keyword search)
+- A 3072-dimensional vector embedding (for semantic similarity search)
+- Metadata: filename, blob URL, page number, user/group ACL fields
+
+These chunks are stored in **Azure AI Search**. Azure AI Search supports both keyword and vector search natively — one service handles everything. There is no separate vector database.
+
+---
+
+## The Four Ingestion Paths
+
+All four paths run the **exact same 6-step pipeline** internally (`ingestion/pipeline.py`). The only difference is how a document enters the system.
+
+```
+Path A: prepdocs.py CLI  ──────────────────┐
+Path B: POST /upload API ──────────────────┤──→  ingestion/pipeline.py  ──→  Azure AI Search
+Path C: Event Grid auto  ──────────────────┘         (6 steps)
+
+Path D: Integrated vectorization  ──→  Azure AI Search Indexer + Skillset  ──→  Azure AI Search
+                                        (no Python pipeline — Azure manages it)
+```
+
+---
+
+## Path A: CLI Bulk Ingestion (`prepdocs.py`)
+
+**Best for:** Initial document load, re-ingestion after changes, batch loading from a local folder.
+
+```bash
+# Index everything in a directory
+python app/backend/prepdocs.py --dir ./data/
+
+# Index a single file
+python app/backend/prepdocs.py --file annual_report.pdf
+
+# Tag documents as private to a specific user
+python app/backend/prepdocs.py --dir ./hr-docs/ --user-id hr-team@company.com
+```
+
+`prepdocs.py` is a standalone script. It creates its own Azure SDK clients from your `.env` file and authenticates using your `az login` session. The FastAPI server does NOT need to be running.
+
+**What happens internally:**
+```python
+# prepdocs.py — simplified
+async def run(file_paths, user_id):
+    credential = DefaultAzureCredential()    # uses az login session
+    pipeline = IngestionPipeline(
+        blob_client=BlobServiceClient(...),
+        doc_intel_client=DocumentIntelligenceClient(...),
+        openai_client=AsyncAzureOpenAI(...),
+        search_client=SearchClient(...),
+        index_client=SearchIndexClient(...),
+        settings=settings,
+    )
+    for path in file_paths:
+        chunks = await pipeline.ingest_file(path, user_id=user_id)
+        print(f"Indexed {chunks} chunks from {path.name}")
+```
+
+All Azure SDK clients are opened as async context managers so connections close cleanly after the run, eliminating "Unclosed client session" warnings.
+
+---
+
+## Path B: User Upload API (`api/upload.py`)
+
+**Best for:** Letting end users add their own documents through a web interface.
+
+```bash
+curl -X POST http://localhost:8000/upload \
+  -H "Authorization: Bearer <token>" \
+  -F "file=@quarterly_report.pdf"
+```
+
+Response:
+```json
+{
+  "filename": "quarterly_report.pdf",
+  "chunks_indexed": 23,
+  "user_scoped": true
+}
+```
+
+The upload endpoint (`api/upload.py`) validates the file type (`.pdf`, `.docx`, `.xlsx`, `.pptx`, `.txt`) and size (max 50 MB), sets the document status to `pending` in Azure Table Storage, then runs `IngestionPipeline.ingest_file()` synchronously.
+
+**User scoping:** When both `USE_AUTHENTICATION=true` AND `ENFORCE_ACCESS_CONTROL=true`, uploaded documents are tagged with the uploader's Azure AD object ID (`oid`). Only that user's search queries return this document. Other users see only shared documents.
+
+**Status tracking:** The ingestion status is stored in Azure Table Storage (`ingstatus` table via `ingestion/status_store.py`) and queryable while ingestion runs:
+
+```bash
+GET /documents/quarterly_report.pdf/status
+# During processing:   {"status": "processing", "chunks": 0}
+# When complete:       {"status": "completed", "chunks": 23}
+# If failed:          {"status": "failed", "error": "Document Intelligence returned 429"}
+```
+
+---
+
+## Path C: Automatic Event-Driven Ingestion (`ingestion/job_runner.py`)
+
+**Best for:** Production deployments where documents arrive automatically in Blob Storage.
+
+When a file is uploaded to the `documents` container in Blob Storage, the system detects it and starts ingestion automatically — no manual triggering needed.
+
+**The chain of events:**
+
+```
+1. File lands in Blob Storage "documents" container
+         ↓  (Azure detects this within milliseconds)
+
+2. Azure Event Grid fires a BlobCreated event:
+   {
+     "eventType": "Microsoft.Storage.BlobCreated",
+     "subject": ".../blobs/quarterly_report.pdf",
+     "data": {"url": "https://staoairag.blob.core.windows.net/documents/quarterly_report.pdf"}
+   }
+         ↓
+
+3. Event Grid delivers the JSON event to Storage Queue "ingestion-events"
+         ↓  (KEDA polls the queue every 30 seconds)
+
+4. KEDA detects a message in the queue → starts a Container Apps Job instance
+         ↓
+
+5. job_runner.py starts inside a fresh container:
+   a. Reads one message from the Storage Queue
+   b. Parses the Event Grid JSON to extract the blob name
+   c. Downloads the file from Blob Storage
+   d. Runs IngestionPipeline.ingest_file()
+   e. Deletes the queue message (acknowledges success)
+         ↓
+
+6. Container exits. Cost: ~30 seconds of 1 vCPU.
+   On failure: message reappears after 10 minutes → automatic retry
+```
+
+The entry point for the Container Apps Job is `ingestion/job_runner.py`. It is a completely separate Docker image (`Dockerfile.job`) — Python only, no frontend build.
+
+**Scaling:** Up to 10 Container Apps Job instances run in parallel. 10 documents uploaded simultaneously = 10 containers processing concurrently.
+
+**Terraform resources** (`infra/modules/ingestion_job/main.tf`):
+- `azurerm_storage_queue` — receives Event Grid events
+- `azurerm_eventgrid_event_subscription` — watches the `documents` container
+- `azurerm_container_app_job` — runs `job_runner.py` via KEDA azure-queue scaler
+
+→ Official docs: [Container Apps Jobs](https://learn.microsoft.com/azure/container-apps/jobs), [KEDA azure-queue scaler](https://keda.sh/docs/2.14/scalers/azure-storage-queue/)
+
+---
+
+## Path D: Integrated Vectorization (Azure AI Search Native)
+
+**Best for:** Large document libraries where you want Azure AI Search to handle ingestion on its own schedule without any application code running.
+
+This path is fundamentally different. Instead of your Python code processing documents, you configure Azure AI Search with three resources that let it do everything internally:
+
+```
+Blob Storage "documents" container
+         ↓
+   [Data Source]  ← tells AI Search: "watch this blob container"
+         ↓
+   [Indexer]      ← runs hourly, processes new/changed files through the skillset
+         ↓
+   [Skillset]     ← three processing steps applied to each document:
+     Step 1: DocumentIntelligenceLayoutSkill → extract text (same as our parser)
+     Step 2: SplitSkill → chunk the text (512 chars, 50 char overlap)
+     Step 3: AzureOpenAIEmbeddingSkill → generate embeddings (text-embedding-3-large)
+         ↓
+   [Index]        ← stores the processed chunks
+```
+
+**One-time setup** (run after `terraform apply`):
+```bash
+# Creates the Data Source, Skillset, and Indexer inside Azure AI Search
+python scripts/setup_vectorization.py
+
+# Trigger immediately instead of waiting for the hourly schedule
+az search indexer run \
+  --name document-indexer \
+  --service-name <your-search-service-name> \
+  --resource-group rg-aoairag-dev
+
+# Remove integrated vectorization (switch back to Python pipeline)
+python scripts/setup_vectorization.py --delete
+```
+
+Enable in `terraform.tfvars`:
+```hcl
+use_integrated_vectorization = true
+```
+
+**When to choose each approach:**
+
+| Need | Python Pipeline | Integrated Vectorization |
+|------|----------------|--------------------------|
+| User/group ACL tagging on each chunk | Yes | No |
+| Figure descriptions (multimodal) | Yes | No |
+| Ingestion status tracking | Yes | No |
+| Immediate indexing (seconds) | Yes | No — up to 1 hour |
+| Thousands of documents, auto-scaling | Limited by Container Apps | Yes — Azure manages |
+| No application code for ingestion | No | Yes |
+| Debug failed documents | Full Python logs | Azure portal only |
+
+---
+
+## The 6-Step Pipeline (Paths A, B, C)
+
+All three paths invoke `ingestion/pipeline.py`. Here are the 6 steps in detail.
+
+### Step 1: Upload to Blob Storage (`ingestion/blob_manager.py`)
+
+```python
+# ingestion/blob_manager.py
+async def upload(self, filename: str, data: bytes) -> str:
+    blob_client = container_client.get_blob_client(filename)
+    await blob_client.upload_blob(data, overwrite=True)
+    return blob_client.url
+    # → "https://staoairag.blob.core.windows.net/documents/report.pdf"
+```
+
+The original file is stored in Blob Storage. The URL becomes the `source_url` field in the search index — used by the frontend "view source" links. Re-ingestion is safe: `overwrite=True` replaces the existing blob.
+
+**Retry:** All blob operations use `ingestion/retry.py` which retries on HTTP 429/5xx with exponential backoff (2s, 4s, 8s, up to 3 attempts).
+
+---
+
+### Step 2: Parse with Azure Document Intelligence (`ingestion/document_parser.py`)
+
+```python
+# ingestion/document_parser.py
+async def parse(self, file_bytes: bytes) -> tuple[list[DocumentPage], list[FigureMetadata]]:
+    poller = await self._client.begin_analyze_document(
+        "prebuilt-layout",
+        AnalyzeDocumentRequest(bytes_source=file_bytes),
+    )
+    result = await poller.result()
+
+    pages: dict[int, list[str]] = {}
+    for page in result.pages or []:
+        lines = [line.content for line in (page.lines or [])]
+        pages[page.page_number] = lines
+
+    # Tables become pipe-delimited text appended to their page
+    for table in result.tables or []:
+        page_num = table.bounding_regions[0].page_number
+        pages[page_num].append(self._table_to_text(table))
+
+    return [DocumentPage(page_number=n, content="\n".join(lines))
+            for n, lines in sorted(pages.items())], figures
+```
+
+`prebuilt-layout` model capabilities:
+- Text extraction from regular and scanned PDFs (OCR)
+- Table detection and extraction as structured data
+- Figure bounding box detection
+- Multi-language support
+- Complex layouts (multi-column, footnotes, headers)
+
+**Supported formats:** PDF, DOCX, XLSX, PPTX, HTML, JPG, PNG, BMP, TIFF
+
+→ Official docs: [Document Intelligence prebuilt-layout](https://learn.microsoft.com/azure/ai-services/document-intelligence/concept-layout)
+
+---
+
+### Step 3: Figure Enrichment (Optional — `ingestion/figure_processor.py`)
+
+When `USE_MULTIMODAL=true` and the document contains figures:
+
+1. PyMuPDF crops each figure using its bounding polygon (coordinates in inches → PDF points)
+2. Each figure image is sent to Azure Content Understanding (`prebuilt-documentFigureDescription`)
+3. The natural language description is appended to the page content: `[Figure: A bar chart showing Q4 2025 revenue grew 23% vs Q3]`
+
+This makes visual content searchable. A user asking "show me the revenue growth chart" can now find the document.
+
+**Why Azure Content Understanding (not Azure AI Vision):**
+Azure AI Vision (Computer Vision API v3.x) retires September 2026. Azure Content Understanding is the current-generation replacement — it uses generative AI for descriptions and supports text, images, audio, and video.
+
+→ Official docs: [Azure Content Understanding](https://learn.microsoft.com/azure/ai-services/content-understanding/)
+
+---
+
+### Step 4: Token-Aware Chunking (`ingestion/chunker.py`)
+
+```python
+# ingestion/chunker.py
+_ENCODING = tiktoken.get_encoding("cl100k_base")
+MAX_CHUNK_TOKENS = 512   # ~2000 characters — focused, topic-coherent
+OVERLAP_TOKENS   = 50    # prevents context loss at boundaries
+
+def chunk_pages(pages, title, source_url, doc_id) -> list[DocumentChunk]:
+    chunks = []
+    chunk_idx = 0
+    for page in pages:
+        tokens = _ENCODING.encode(page.content)
+        start = 0
+        while start < len(tokens):
+            end = min(start + MAX_CHUNK_TOKENS, len(tokens))
+            chunk_text = _ENCODING.decode(tokens[start:end])
+            chunks.append(DocumentChunk(
+                id=_chunk_id(doc_id, chunk_idx),  # MD5(filename)[:12]-chunk-N
+                content=chunk_text,
+                title=title,
+                source_url=source_url,
+                page_number=page.page_number,
+            ))
+            chunk_idx += 1
+            start += MAX_CHUNK_TOKENS - OVERLAP_TOKENS
+    return chunks
+```
+
+**Why token-based splitting:** `cl100k_base` is the exact tokenizer used by `text-embedding-3-large`. Chunking in tokens rather than characters ensures no chunk ever exceeds the embedding model's input limit.
+
+**Why deterministic IDs:** Re-ingesting the same document produces the same chunk IDs, so `merge_or_upload_documents` updates existing chunks in place (no duplicates).
+
+---
+
+### Step 5: Embedding Generation (`ingestion/embedder.py`)
+
+```python
+# ingestion/embedder.py
+async def embed_chunks(client, chunks, deployment) -> list[DocumentChunk]:
+    for batch_start in range(0, len(chunks), 16):  # 16 chunks per API call
+        batch = chunks[batch_start : batch_start + 16]
+        for attempt in range(3):
+            try:
+                response = await client.embeddings.create(
+                    input=[c.content for c in batch],
+                    model=deployment,  # "text-embedding-3-large"
+                )
+                for i, data in enumerate(response.data):
+                    batch[i].embedding = data.embedding  # list of 3072 floats
+                break
+            except RateLimitError:
+                await asyncio.sleep(2 ** (attempt + 1))  # 2s, 4s, 8s
+    return chunks
+```
+
+Each chunk is converted from text to a 3072-dimensional vector that represents its semantic meaning. Similar meanings → similar vectors → good search results when the user's query is embedded and compared against these stored vectors.
+
+→ Official docs: [text-embedding-3-large](https://learn.microsoft.com/azure/ai-services/openai/concepts/models#embeddings)
+
+---
+
+### Step 6: Index into Azure AI Search (`ingestion/indexer.py`)
+
+```python
+# ingestion/indexer.py
+async def upsert_chunks(search_client, chunks) -> None:
+    documents = [{
+        IndexFields.ID: chunk.id,
+        IndexFields.CONTENT: chunk.content,
+        IndexFields.TITLE: chunk.title,
+        IndexFields.SOURCE_URL: chunk.source_url,
+        IndexFields.PAGE_NUMBER: chunk.page_number,
+        IndexFields.EMBEDDING: chunk.embedding,   # 3072-dim vector
+        IndexFields.USER_ID: chunk.user_id,       # "" = shared, oid = private
+        IndexFields.GROUPS: chunk.groups,         # Azure AD group IDs
+    } for chunk in chunks]
+
+    for i in range(0, len(documents), 100):
+        batch = documents[i:i+100]
+        await search_client.merge_or_upload_documents(batch)
+```
+
+`merge_or_upload_documents` is an upsert — existing chunks are updated, new ones created. Batch size 100 stays within Azure AI Search's recommended limits.
+
+**Index creation:** The first time `ensure_index()` is called, it creates the index schema with HNSW vector search, semantic configuration, and filterable ACL fields. Subsequent calls check if the index exists and skip creation. The schema includes fields for both BM25 text search and HNSW vector search on the same document — no separate indexes needed.
+
+→ Official docs: [Azure AI Search vector search](https://learn.microsoft.com/azure/search/vector-search-overview)

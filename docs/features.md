@@ -1,0 +1,466 @@
+# Feature Flags Reference
+
+This system is built around the principle that every optional capability should be independently toggleable without changing code. All 12 feature flags are environment variables read by `core/config.py` at startup.
+
+**How flags flow from Terraform to the running application:**
+
+```
+terraform.tfvars
+  use_chat_history_cosmos = true
+          ↓
+infra/variables-feature-flags.tf defines the variable
+          ↓
+infra/locals-app-env.tf maps it:
+  USE_CHAT_HISTORY_COSMOS = tostring(var.use_chat_history_cosmos)
+          ↓
+infra/modules/container_apps/main.tf injects it into the Container App env vars
+          ↓
+core/config.py reads it at startup:
+  use_chat_history_cosmos: bool = False  # reads USE_CHAT_HISTORY_COSMOS
+          ↓
+core/azure_clients.py checks it in the lifespan:
+  if settings.use_chat_history_cosmos:
+      app.state.conversation_store = CosmosConversationStore(...)
+```
+
+Running `terraform apply` after changing a flag in `terraform.tfvars` automatically updates the Container App environment variables — the application picks up the new value on next startup, no rebuild needed.
+
+---
+
+## Core Search Flags (on by default)
+
+### `USE_VECTORS = true`
+
+**Theory:** Vector search converts both documents and queries into numerical representations (embeddings) that capture semantic meaning. Documents with similar meanings cluster together in high-dimensional space. Searching "maternity leave" finds "parental leave" because both phrases have similar embeddings, even though they share no words.
+
+**What it does:** At query time, the user's question is embedded using `text-embedding-3-large` (3072 dimensions). The embedding is sent to Azure AI Search as a `VectorizedQuery`. Azure AI Search uses HNSW (Hierarchical Navigable Small World) indexing to find the most similar chunk embeddings efficiently.
+
+**How to disable:**
+```bash
+# .env
+USE_VECTORS=false
+```
+
+**Effect in `rag/retriever.py`:**
+```python
+if use_vectors and self._settings.use_vectors:
+    embedding = await self._embed(query)  # 3072-dim vector for the question
+    vector_queries.append(VectorizedQuery(
+        vector=embedding,
+        k_nearest_neighbors=overrides.top_k * 2,  # over-fetch for ranker
+        fields=IndexFields.EMBEDDING,
+    ))
+```
+
+**When you might disable:** Never in production. Useful for debugging — temporarily disable to see BM25-only results and compare quality.
+
+---
+
+### `USE_SEMANTIC_RANKER = true`
+
+**Theory:** BM25 and vector search both score candidates independently. The semantic ranker uses a cross-encoder model that reads the query and each candidate passage together in a single forward pass — producing a relevance score that captures the direct answer relationship, not just keyword overlap or vector similarity.
+
+**What it does:** After hybrid search returns N candidates, Azure AI Search passes them through the semantic ranker. Results are reordered by `@search.reranker_score` (0.0–4.0). The top results — now sorted by direct relevance to the question — are passed to GPT.
+
+The reranker score is also normalised to a relevance percentage shown on citations:
+`relevance_pct = round((reranker_score / 4.0) * 100)`
+
+**How to disable:**
+```bash
+USE_SEMANTIC_RANKER=false
+```
+
+**Effect in `rag/retriever.py`:**
+```python
+use_semantic = (
+    overrides.use_semantic_ranker
+    if overrides.use_semantic_ranker is not None
+    else self._settings.use_semantic_ranker
+)
+if use_semantic and self._settings.use_semantic_ranker:
+    params["query_type"] = QueryType.SEMANTIC
+    params["semantic_configuration_name"] = "default"
+```
+
+The per-request override (`overrides.use_semantic_ranker`) allows toggling semantic ranking on individual queries. The app-level flag (`settings.use_semantic_ranker`) is the default.
+
+**Requirement:** Azure AI Search Standard tier with `semantic_search_sku = "free"` in Terraform (`infra/modules/search/main.tf`).
+
+---
+
+### `USE_QUERY_REWRITING = true`
+
+**Theory:** In a conversation, follow-up questions are implicitly grounded in previous context. "What about dental?" is meaningless without knowing the previous question was about health insurance. A search index has no memory — each query is independent. Query rewriting resolves coreferences before the query reaches the search index.
+
+**What it does:** When the conversation has more than one turn, a fast GPT call rewrites the follow-up question as a self-contained search query:
+
+```
+Before rewriting: "What about dental?"
+After rewriting:  "What dental coverage is included in the Northwind Health Plus plan?"
+```
+
+The rewritten query is visible in the "Show analysis" panel in the frontend.
+
+**How to disable:**
+```bash
+USE_QUERY_REWRITING=false
+```
+
+**Effect in `rag/approach.py`:**
+```python
+if use_rewriting and len(messages) > 1:
+    query = await self._query_rewriter.rewrite(messages)
+    thoughts.append(ThoughtStep(title="Rewritten search query", description=query))
+else:
+    query = messages[-1].content  # single turn or rewriting disabled
+```
+
+The rewriting uses `rag/query_rewriter.py` and the Jinja2 template `rag/prompts/query_rewrite.jinja2`. Temperature is set to 0 for deterministic output.
+
+---
+
+## Authentication Flags (off by default)
+
+### `USE_AUTHENTICATION = false`
+
+**Theory:** JWT (JSON Web Token) authentication works as follows: when a user logs in via MSAL (Microsoft Authentication Library), Entra ID signs a token containing the user's identity claims (`oid`, `groups`, etc.) with its private key. The backend verifies the token using Entra ID's public keys (JWKS endpoint) — no shared secret needed between the frontend and backend.
+
+**What it does:** Enables Entra ID login. Every API request must include `Authorization: Bearer <token>`. The backend validates the token in `core/authentication.py` using `PyJWT` and the tenant's JWKS keys.
+
+**How to enable:** Requires app registrations (see [Authentication & ACL](authentication.md)):
+```hcl
+# terraform.tfvars
+use_authentication   = true
+azure_client_app_id  = "<frontend app registration client ID>"
+azure_server_app_id  = "<backend app registration client ID>"
+azure_tenant_id      = "<your Entra ID tenant ID>"
+```
+
+**Effect in `core/authentication.py`:**
+```python
+async def get_current_user(request, credentials) -> UserContext:
+    if not settings.use_authentication:
+        return UserContext()  # anonymous — no validation
+    if credentials is None:
+        raise HTTPException(status_code=401, ...)
+    return auth_helper.get_user_context(credentials.credentials)
+    # → UserContext(user_id="291ab6d3-...", groups=["hr-group-id"])
+```
+
+Without this flag: all users are anonymous (`user_id=""`), all documents are shared.
+
+---
+
+### `ENFORCE_ACCESS_CONTROL = false`
+
+**Theory:** Each document chunk in Azure AI Search has two ACL fields: `user_id` (who uploaded it) and `groups` (which Azure AD groups can access it). An OData filter expression restricts search results to only the chunks the requesting user is authorised to see. This filter runs server-side inside Azure AI Search — it cannot be bypassed.
+
+**Depends on:** `USE_AUTHENTICATION=true`
+
+**How to enable:**
+```hcl
+use_authentication     = true
+enforce_access_control = true
+```
+
+**Effect in `rag/retriever.py`:**
+```python
+if self._settings.enforce_access_control and user_id:
+    conditions = [
+        f"user_id eq '{user_id}'",   # user's own documents
+        "user_id eq ''",             # shared documents (empty user_id)
+    ]
+    for group_id in user_groups:
+        conditions.append(f"groups/any(g: g eq '{group_id}')")
+    params["filter"] = " or ".join(conditions)
+```
+
+**What a user can see:**
+- Documents they uploaded personally (`user_id` matches their `oid`)
+- Documents restricted to Azure AD groups they belong to (`groups/any(...)`)
+- Shared documents with no access restriction (`user_id = ""`)
+
+**What they cannot see:** Documents uploaded by other users with private (`user_id` set) access.
+
+---
+
+### `ENABLE_UNAUTHENTICATED_ACCESS = false`
+
+**What it does:** When `USE_AUTHENTICATION=true`, normally a missing or invalid token returns HTTP 401. This flag changes that behaviour: a missing/invalid token returns `UserContext(user_id="", groups=[])` instead — the anonymous identity.
+
+**Use case:** Public-facing applications where some documents are shared publicly but others require login. Anonymous users see shared documents. Authenticated users see shared + their own + their groups' documents.
+
+**How to enable:**
+```bash
+ENABLE_UNAUTHENTICATED_ACCESS=true
+```
+
+**Effect in `core/authentication.py`:**
+```python
+if credentials is None:
+    if settings.enable_unauthenticated_access:
+        return UserContext()  # anonymous — no 401
+    raise HTTPException(status_code=401, detail="Authorization header required")
+```
+
+---
+
+## User Feature Flags
+
+### `USE_USER_UPLOAD = false`
+
+**What it does:** Enables the `POST /upload` endpoint. Users can upload documents (PDF, Word, Excel, PowerPoint, text) through the API or the frontend upload button. The full ingestion pipeline runs for each upload.
+
+**How to enable:**
+```bash
+USE_USER_UPLOAD=true
+```
+
+**Test it:**
+```bash
+curl -X POST http://localhost:8000/upload \
+  -H "Authorization: Bearer <token>" \
+  -F "file=@your_document.pdf"
+# Expected: {"filename":"your_document.pdf","chunks_indexed":N,"user_scoped":false}
+# If disabled: {"detail":"Document upload is not enabled."}
+```
+
+**File validation** (`api/upload.py`):
+```python
+if not settings.use_user_upload:
+    raise HTTPException(status_code=403, detail="Document upload is not enabled.")
+
+suffix = Path(file.filename or "").suffix.lower()
+if suffix not in {".pdf", ".docx", ".xlsx", ".pptx", ".txt"}:
+    raise HTTPException(status_code=400, detail=f"File type '{suffix}' not supported.")
+
+size_mb = len(content) / (1024 * 1024)
+if size_mb > 50:
+    raise HTTPException(status_code=413, detail=f"File too large ({size_mb:.1f} MB).")
+```
+
+---
+
+### `USE_CHAT_HISTORY_COSMOS = false`
+
+**What it does:** Persists conversation history in Azure Cosmos DB. When a `session_id` is provided in a chat request, prior turns are loaded and prepended to the messages list, then the new turn is saved after the response.
+
+**Depends on:** Cosmos DB must be deployed first:
+```hcl
+use_chat_history_cosmos = true
+```
+
+**How to enable:**
+```bash
+USE_CHAT_HISTORY_COSMOS=true
+AZURE_COSMOS_ACCOUNT=<your-cosmos-account-name>
+AZURE_COSMOS_DATABASE=chathistory
+AZURE_COSMOS_CONTAINER=conversations
+```
+
+**Test it:**
+```bash
+# Start a conversation with session tracking
+curl -X POST http://localhost:8000/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"What health plans exist?"}],"session_id":"my-session-1"}'
+
+# Retrieve the conversation history
+curl http://localhost:8000/history/my-session-1
+# Expected: {"session_id":"my-session-1","messages":[{"role":"user",...},{"role":"assistant",...}]}
+
+# Download as Markdown
+curl http://localhost:8000/history/my-session-1/export --output conversation.md
+```
+
+**Without this flag:** The frontend stores history in browser `localStorage` via `app/frontend/src/utils/sessionHistory.ts`. History survives page refresh but not a new browser/device.
+
+---
+
+## Multimodal Flag
+
+### `USE_MULTIMODAL = false`
+
+**What it does:** During document ingestion, figures detected by Document Intelligence are cropped from the document, described by Azure Content Understanding, and the descriptions are appended to the page content as searchable text: `[Figure: A pie chart showing the distribution of health plan enrollment by department...]`
+
+**Depends on:**
+```bash
+AZURE_CONTENT_UNDERSTANDING_ENDPOINT=https://your-resource.services.ai.azure.com/
+```
+Plus PyMuPDF for image cropping:
+```bash
+pip install pymupdf>=1.24.0
+```
+
+**How to enable:**
+```bash
+USE_MULTIMODAL=true
+AZURE_CONTENT_UNDERSTANDING_ENDPOINT=https://...
+```
+
+**Verify it's working:** Re-index a PDF with charts or diagrams. Then ask: `"Describe the revenue trend in the charts."` You should get an answer that references the chart content even though the original was an image.
+
+---
+
+## Speech & UI Flags
+
+### `USE_SPEECH_OUTPUT = false`
+
+**What it does:** Enables `POST /speech`. Converts text to MP3 audio using Azure Neural TTS. Implemented via the REST API (not the SDK) using Bearer token authentication — no API key needed.
+
+**How to enable:**
+```bash
+USE_SPEECH_OUTPUT=true
+AZURE_SPEECH_REGION=eastus2
+```
+
+**Test it:**
+```bash
+curl -X POST http://localhost:8000/speech \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Hello, this is a test of the speech endpoint.","voice":"en-US-JennyNeural"}' \
+  --output test_audio.mp3 && open test_audio.mp3
+```
+
+Available voices: [Azure Neural TTS voice gallery](https://learn.microsoft.com/azure/ai-services/speech-service/language-support?tabs=tts)
+
+---
+
+### `USE_SPEECH_INPUT = false`
+
+**What it does:** Shows a microphone button in the frontend. The user can click it, speak a question, and the speech is transcribed and sent as a chat message.
+
+**Important:** This flag uses the **browser's built-in Web Speech API** — no Azure service is required. The backend simply exports this flag via `GET /config`, and the frontend conditionally renders the microphone button.
+
+**Browser support:** Chrome, Edge, Safari. Firefox does not support the Web Speech API.
+
+**How to enable:**
+```bash
+USE_SPEECH_INPUT=true
+```
+
+**Effect in code:** `core/config.py` reads `USE_SPEECH_INPUT` and exports it via `api/config_endpoint.py`. The frontend (`App.tsx`, `pages/Chat.tsx`) reads it from `/config` and shows or hides the microphone button accordingly. No backend endpoint is involved for speech-to-text.
+
+**Note:** `USE_SPEECH_INPUT` differs from `USE_SPEECH_OUTPUT` — input uses the browser, output uses Azure Neural TTS.
+
+---
+
+### `USE_LANGUAGE_PICKER = false`
+
+**What it does:** Shows a language selector dropdown in the frontend UI. Users can switch the display language of the interface (button labels, placeholder text, etc.).
+
+**This is a frontend-only feature.** The backend exports this flag via `/config`, but all language switching happens entirely in the React application. The backend responses (GPT answers, error messages) always match the language of the question asked — GPT naturally responds in the language of the input.
+
+**Current frontend languages available:** English only (language picker renders but switching is a frontend implementation detail). Add new language files to extend.
+
+**How to enable:**
+```bash
+USE_LANGUAGE_PICKER=true
+```
+
+**Why you might disable this:** In a controlled enterprise deployment where only one language is needed, hiding the picker reduces UI clutter.
+
+---
+
+## Infrastructure Flags
+
+### `USE_INTEGRATED_VECTORIZATION = false`
+
+**What it does:** Provides an alternative ingestion path where Azure AI Search handles all document processing natively via an Indexer, Skillset, and Data Source. No Python pipeline code runs.
+
+**How to enable:**
+```hcl
+use_integrated_vectorization = true
+```
+
+Then set up:
+```bash
+python scripts/setup_vectorization.py
+# Creates Data Source + Skillset + Indexer in Azure AI Search
+```
+
+**Trigger immediately** (instead of waiting for the hourly schedule):
+```bash
+az search indexer run \
+  --name document-indexer \
+  --service-name <your-search-service> \
+  --resource-group rg-aoairag-dev
+```
+
+See [Ingestion Pipeline](ingestion.md) for a full comparison of the Python pipeline vs integrated vectorization.
+
+---
+
+### `USE_APPLICATION_INSIGHTS = true`
+
+**What it does:** Enables Application Insights telemetry. FastAPI requests are automatically traced. Custom RAG metrics are emitted after each chat response.
+
+**Custom metrics emitted by `rag/approach.py`:**
+
+| Metric name | Unit | What it measures |
+|------------|------|-----------------|
+| `rag.prompt_tokens` | tokens | Input tokens per chat request |
+| `rag.completion_tokens` | tokens | Output tokens per chat request |
+| `rag.chunks_retrieved` | chunks | Search results returned per query |
+| `rag.reranker_score_avg` | 0.0–4.0 | Average semantic ranker score |
+| `rag.estimated_cost_usd` | USD | Estimated cost per request |
+
+**Sample App Insights KQL query — hourly cost:**
+```kql
+customMetrics
+| where name == "rag.estimated_cost_usd"
+| summarize total_cost=sum(value) by bin(timestamp, 1h)
+| render timechart
+```
+
+**Requirement:**
+```bash
+APPLICATIONINSIGHTS_CONNECTION_STRING=InstrumentationKey=...
+```
+
+(From `terraform output app_insights_connection_string`)
+
+---
+
+## Complete Flag Reference
+
+All 14 flags at a glance — the defaults let the application run with just the core Azure services.
+
+| Flag | Default | Category | Brief description |
+|------|---------|----------|------------------|
+| `USE_VECTORS` | `true` | Search | Vector (semantic) search via text-embedding-3-large |
+| `USE_SEMANTIC_RANKER` | `true` | Search | Semantic re-ranking of search results |
+| `USE_QUERY_REWRITING` | `true` | Search | Rewrites follow-up questions before search |
+| `USE_AUTHENTICATION` | `false` | Auth | Entra ID JWT login required on all endpoints |
+| `ENFORCE_ACCESS_CONTROL` | `false` | Auth | Per-user + group document filtering in search |
+| `ENABLE_UNAUTHENTICATED_ACCESS` | `false` | Auth | Allow anonymous requests when auth is on |
+| `USE_USER_UPLOAD` | `false` | User | Upload documents via POST /upload |
+| `USE_CHAT_HISTORY_COSMOS` | `false` | User | Server-side conversation history in Cosmos DB |
+| `USE_MULTIMODAL` | `false` | Ingestion | Figure descriptions via Content Understanding |
+| `USE_SPEECH_INPUT` | `false` | UI | Browser microphone button (Web Speech API) |
+| `USE_SPEECH_OUTPUT` | `false` | UI | Azure Neural TTS — POST /speech endpoint |
+| `USE_LANGUAGE_PICKER` | `false` | UI | Language selector in the frontend |
+| `USE_INTEGRATED_VECTORIZATION` | `false` | Infra | AI Search native ingestion (no Python pipeline) |
+| `USE_APPLICATION_INSIGHTS` | `true` | Infra | OpenTelemetry tracing + custom RAG metrics |
+
+**Dependencies between flags:**
+
+```
+USE_AUTHENTICATION=true
+  ├── enables: ENFORCE_ACCESS_CONTROL
+  ├── enables: ENABLE_UNAUTHENTICATED_ACCESS
+  └── required for: USE_USER_UPLOAD document scoping
+
+ENFORCE_ACCESS_CONTROL=true
+  └── requires: USE_AUTHENTICATION=true
+
+USE_CHAT_HISTORY_COSMOS=true
+  └── requires: Cosmos DB deployed (use_chat_history_cosmos=true in terraform.tfvars)
+
+USE_MULTIMODAL=true
+  ├── requires: AZURE_CONTENT_UNDERSTANDING_ENDPOINT set
+  └── requires: pip install pymupdf
+
+USE_APPLICATION_INSIGHTS=true
+  └── requires: APPLICATIONINSIGHTS_CONNECTION_STRING set
+```
