@@ -394,7 +394,7 @@ curl http://localhost:8000/feedback/550e8400-... -H "Authorization: Bearer $TOKE
 **Response:**
 ```json
 [
-  {"session_id": "550e8400-...", "message_id": "msg-abc123", "rating": "up", "comment": "Helpful", "user_id": "291ab6d3-...", "created_at": 1745673600}
+  {"session_id": "550e8400-...", "message_id": "msg-abc123", "rating": "up", "comment": "Helpful", "user_id": "<your-azure-ad-object-id>-...", "created_at": 1745673600}
 ]
 ```
 

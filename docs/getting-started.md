@@ -144,7 +144,7 @@ Outputs:
 app_url                        = "https://ca-aoairag-dev...."
 container_registry_server      = "acraoairag.azurecr.io"
 document_intelligence_endpoint = "https://doci-aoairag.cognitiveservices.azure.com/"
-managed_identity_client_id     = "b100b549-..."
+managed_identity_client_id     = "<managed-identity-client-id>"
 openai_endpoint                = "https://oai-aoairag.openai.azure.com/"
 search_endpoint                = "https://srch-aoairag.search.windows.net"
 storage_account_name           = "staoairag..."

@@ -144,7 +144,7 @@ async def get_current_user(request, credentials) -> UserContext:
     if credentials is None:
         raise HTTPException(status_code=401, ...)
     return auth_helper.get_user_context(credentials.credentials)
-    # → UserContext(user_id="291ab6d3-...", groups=["hr-group-id"])
+    # → UserContext(user_id="<your-azure-ad-object-id>-...", groups=["hr-group-id"])
 ```
 
 Without this flag: all users are anonymous (`user_id=""`), all documents are shared.

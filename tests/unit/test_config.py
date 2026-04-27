@@ -39,5 +39,5 @@ def test_model_defaults(monkeypatch):
     """Model deployment names must default to current recommended models."""
     settings = Settings()
 
-    assert settings.azure_openai_chat_deployment == "gpt-4o"
+    assert settings.azure_openai_chat_deployment == "gpt-5.1"
     assert settings.azure_openai_embedding_deployment == "text-embedding-3-large"

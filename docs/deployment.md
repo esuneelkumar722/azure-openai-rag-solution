@@ -4,6 +4,72 @@ This guide covers everything from the first `terraform apply` to automated CI/CD
 
 ---
 
+## Terraform Remote State (Critical)
+
+### Why Remote State is Required
+
+Terraform tracks what Azure resources it has created in a **state file**. Without remote state, this file lives only on your local machine. This creates a critical problem for CI/CD:
+
+```
+WITHOUT remote state (broken):
+
+  Your laptop          GitHub Actions runner
+  ─────────────        ──────────────────────
+  Has state file       NO state file (clean Ubuntu runner each time)
+  terraform apply OK   terraform apply → "Plan: 37 to add"
+                       → tries to create EVERYTHING from scratch
+                       → resource group already exists → ERROR
+                       → random token regenerated → ALL resource names change
+```
+
+Every CI/CD run on a fresh runner starts with zero state, causing two failures:
+1. **Conflict errors** — every resource "already exists" in Azure
+2. **Name drift** — `random_string.token` generates a new value, so ACR, OpenAI, Storage names would all change, breaking the application configuration
+
+### The Solution: Remote State in Azure Blob Storage
+
+The state file is stored in Azure Blob Storage instead of locally. Both your laptop and GitHub Actions read/write the **same state file**.
+
+```
+WITH remote state (correct):
+
+  Your laptop              GitHub Actions runner
+  ─────────────            ──────────────────────
+  Reads state from Azure   Reads state from Azure
+  Sees existing resources  Sees existing resources
+  terraform apply → "No changes" (or only real changes)
+```
+
+### Where State is Stored
+
+The state is stored in the **same storage account** as the application blobs (`staoairagdev494b45`), in a separate container named `tfstate`. Using the same storage account avoids creating additional Azure services and means both your developer account and the managed identity already have `Storage Blob Data Contributor` access — no additional RBAC setup needed.
+
+**Container:** `tfstate`
+**State file key:** `aoairag.tfstate`
+
+### Authentication for State Access
+
+`use_azuread_auth = true` in the backend config means:
+- **Locally:** Your `az login` session is used — no extra credentials needed
+- **GitHub Actions:** The OIDC managed identity (from `azure/login@v2`) is used — no client secret needed
+
+### Important Warning — Destroying Infrastructure
+
+If you run `terraform destroy`, the storage account (and its `tfstate` container) will be destroyed along with everything else. **Backup the state before destroying:**
+
+```bash
+az storage blob download \
+  --account-name staoairagdev494b45 \
+  --container-name tfstate \
+  --name aoairag.tfstate \
+  --file aoairag.tfstate.backup \
+  --auth-mode login
+```
+
+Restore by re-running `terraform init` after `terraform apply` recreates the storage account, then copy the file back.
+
+---
+
 ## Infrastructure Overview
 
 All Azure resources are defined as Terraform modules in `infra/`. Terraform is **idempotent** — you can run `terraform apply` any number of times safely. On first run, it creates everything. On subsequent runs, it only changes what has changed in the configuration.
@@ -137,7 +203,7 @@ search_endpoint                = "https://srch-aoairag-dev-abc123.search.windows
 storage_account_name           = "staoairagdevimjsi0"
 document_intelligence_endpoint = "https://doci-aoairag-dev-abc123.cognitiveservices.azure.com/"
 container_registry_server      = "acraoairagdevimjsi0.azurecr.io"
-managed_identity_client_id     = "b100b549-9630-4608-9493-84733018f37c"
+managed_identity_client_id     = "<managed-identity-client-id>"
 app_url                        = "https://ca-aoairag-dev.braveglacier.eastus2.azurecontainerapps.io"
 app_insights_connection_string = <sensitive>
 ```
@@ -257,7 +323,7 @@ After the first `terraform apply`, get the managed identity client ID:
 
 ```bash
 terraform -chdir=infra output managed_identity_client_id
-# → b100b549-9630-4608-9493-84733018f37c
+# → <managed-identity-client-id>
 ```
 
 Add these to GitHub (Settings → Variables → Actions):

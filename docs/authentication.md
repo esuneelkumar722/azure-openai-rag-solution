@@ -19,8 +19,12 @@ Enable authentication only when you need to control which users can access which
 **JWT (JSON Web Token)** is an open standard (RFC 7519) for securely transmitting information as a signed JSON object. A JWT has three parts separated by dots:
 
 ```
-eyJhbGciOiJSUzI1NiJ9.eyJvaWQiOiIyOTFhYjZkMyJ9.SIGNATURE
-       Header                  Payload               Signature
+eyJhbGciOiJSUzI1NiJ9.eyJvaWQiOiI8eW91ci11c2VyLW9pZD4ifQ.SIGNATURE
+       Header                        Payload                     Signature
+
+# How to decode and inspect a real JWT token you have:
+# echo "eyJvaWQiOiI8eW91ci11c2VyLW9pZD4ifQ" | base64 -d
+# → {"oid":"<your-user-oid>"}
 ```
 
 The header declares the algorithm (`RS256`). The payload contains the user's identity claims. The signature is created by Entra ID using its private key — only Entra ID can produce valid signatures.
@@ -59,7 +63,7 @@ https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys
    d. Checks audience matches backend app registration
    e. Extracts oid (user identity) and groups claims
          ↓
-7. Request proceeds with UserContext(user_id="291ab6d3-...", groups=["hr-group-id"])
+7. Request proceeds with UserContext(user_id="<your-azure-ad-object-id>-...", groups=["hr-group-id"])
 ```
 
 ### The `oid` Claim
@@ -74,7 +78,7 @@ When the backend app registration has `"groupMembershipClaims": "SecurityGroup"`
 
 ```json
 {
-  "oid": "291ab6d3-f46c-4229-89f1-d4d392c8b316",
+  "oid": "<your-azure-ad-object-id>",
   "groups": ["c8f35d9a-4a71-4b3d-8e98-1a2b3c4d5e6f", "a1b2c3d4-..."]
 }
 ```
@@ -176,7 +180,7 @@ Every chunk stored in Azure AI Search has two ACL fields:
 ```python
 # ingestion/indexer.py — every chunk gets these fields
 {
-    "user_id": chunk.user_id,  # "" = shared;  "291ab6d3-..." = private to this user
+    "user_id": chunk.user_id,  # "" = shared;  "<your-azure-ad-object-id>-..." = private to this user
     "groups": chunk.groups,    # [] = shared;  ["group-id"] = group-restricted
 }
 ```
@@ -392,12 +396,12 @@ A common point of confusion: **Entra ID (tenant) and Azure subscriptions are dif
 ```
 Entra ID Tenant (identity layer)
   ├── All users, groups, app registrations live here
-  ├── Tenant ID: e0793d39-...
+  ├── Tenant ID: <your-tenant-id>          # az account show --query tenantId
   └── One tenant can have many subscriptions
 
 Azure Subscriptions (resource layer)
   ├── Azure AI Search, OpenAI, Container Apps, etc. live here
-  ├── Subscription ID: a9abf7d5-...
+  ├── Subscription ID: <your-subscription-id>   # az account show --query id
   └── Multiple subscriptions can belong to the same tenant
 ```
 
