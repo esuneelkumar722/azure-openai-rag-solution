@@ -24,9 +24,11 @@ class Settings(BaseSettings):
     )
 
     # ----- Azure OpenAI -----
+    # gpt-5.1 is the current recommended model (GPT-4o retired March 31 2026).
+    # Override via AZURE_OPENAI_CHAT_DEPLOYMENT env var to use a different model.
     azure_openai_endpoint: str
-    azure_openai_chat_deployment: str = "gpt-4o"
-    azure_openai_chat_model: str = "gpt-4o"
+    azure_openai_chat_deployment: str = "gpt-5.1"
+    azure_openai_chat_model: str = "gpt-5.1"
     azure_openai_embedding_deployment: str = "text-embedding-3-large"
     azure_openai_embedding_model: str = "text-embedding-3-large"
     azure_openai_api_version: str = "2024-12-01-preview"
