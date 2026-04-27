@@ -208,6 +208,14 @@ jobs:
       - name: Terraform init
         if: steps.check.outputs.skip == 'false'
         working-directory: infra
+        # ARM_USE_OIDC=true bypasses Azure CLI auth (which rejects service principals)
+        # and tells Terraform to exchange the OIDC token directly for Azure credentials.
+        # use_azuread_auth=true in providers.tf handles local az login; ARM_ vars handle CI.
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: terraform init
 
       - name: Terraform validate
@@ -219,9 +227,11 @@ jobs:
         if: steps.check.outputs.skip == 'false'
         working-directory: infra
         env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_user_object_id: ${{ vars.AZURE_USER_OBJECT_ID }}
-        # terraform.tfvars is gitignored (contains local paths).
-        # TF_VAR_user_object_id is injected via env above from AZURE_USER_OBJECT_ID GitHub Variable.
         run: terraform apply -auto-approve
 
   # ── Job 5: Build & push Docker images to ACR ──────────────────────────────
