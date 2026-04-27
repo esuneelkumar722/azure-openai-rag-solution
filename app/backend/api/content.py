@@ -1,9 +1,11 @@
 import mimetypes
+from typing import Annotated
 from urllib.parse import unquote
 
 from azure.core.exceptions import ResourceNotFoundError
 from azure.storage.blob.aio import BlobServiceClient
-from fastapi import APIRouter, HTTPException, Request
+from core.authentication import UserContext, get_current_user
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 router = APIRouter()
@@ -20,7 +22,11 @@ _EXTRA_TYPES = {
 
 
 @router.get("/content/{filename:path}")
-async def get_content(request: Request, filename: str) -> StreamingResponse:
+async def get_content(
+    request: Request,
+    filename: str,
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> StreamingResponse:
     """
     Streams a document from Azure Blob Storage.
     Used by the frontend to open source documents from citation links.
