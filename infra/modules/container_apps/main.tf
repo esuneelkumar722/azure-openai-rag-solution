@@ -27,6 +27,18 @@ resource "azurerm_federated_identity_credential" "github_pr" {
   audience  = ["api://AzureADTokenExchange"]
 }
 
+# Deploy job uses environment:production which changes the OIDC subject claim
+# from "ref:refs/heads/main" to "environment:production".
+# This separate credential allows the deploy job to authenticate while keeping
+# the GitHub Environment protection rules (manual approval gates) intact.
+resource "azurerm_federated_identity_credential" "github_production_env" {
+  name      = "github-actions-production-env"
+  parent_id = azurerm_user_assigned_identity.main.id
+  issuer    = "https://token.actions.githubusercontent.com"
+  subject   = "repo:${var.github_repo}:environment:production"
+  audience  = ["api://AzureADTokenExchange"]
+}
+
 # ── Contributor role on the resource group ──────────────────────────────────
 # The managed identity needs Contributor to run terraform apply in CI/CD.
 # This covers creating/updating/deleting all resources inside the resource group.
