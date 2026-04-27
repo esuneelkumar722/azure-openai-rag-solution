@@ -109,6 +109,8 @@ Open `http://localhost:5173` — the chat interface is ready.
 - Semantic ranker re-ranks results using Azure AI Search's cross-encoder model
 - Multi-turn query rewriting preserves context across follow-up questions
 - NDJSON streaming — GPT response appears token-by-token, not all at once
+- Conversational shortcut: greetings (`"Hi"`, `"hello"`, `"help"`) skip the retrieval pipeline for instant responses at any point in the conversation
+- Numbered citations `[1]`, `[2]` in responses — only sources actually referenced in the answer are shown
 
 **Document Ingestion:**
 - 4 ingestion paths: CLI bulk load, user upload via API, automatic event-driven (Event Grid → Container Apps Job), Azure AI Search integrated vectorization
@@ -122,6 +124,16 @@ Open `http://localhost:5173` — the chat interface is ready.
 - User feedback (thumbs up/down) stored and queryable for evaluation
 - Speech TTS via Azure Neural TTS REST API
 - Multimodal: figure descriptions via Azure Content Understanding
+
+**Chat UI (production-grade):**
+
+- True token-by-token streaming with `X-Accel-Buffering: no` (bypasses nginx / Azure Container Apps buffering)
+- Spinning ring + shimmer text thinking indicator while retrieval runs
+- Stop button (■) cancels in-flight stream via `AbortController`; **Retry** button shown on interrupted messages
+- Full markdown rendering (bold, bullets, headings, inline code) via `react-markdown`
+- Inline superscript citation links `[1]` that link directly to source documents
+- Welcome screen with capability pills and starter question cards
+- Scrollbar-free layout with natural trackpad/mouse-wheel scrolling
 
 **Observability:**
 - Application Insights + OpenTelemetry auto-instrumentation

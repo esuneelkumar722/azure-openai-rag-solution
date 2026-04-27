@@ -34,7 +34,8 @@ class QueryRewriter:
             model=self._settings.azure_openai_chat_deployment,
             messages=[{"role": "user", "content": prompt}],
             temperature=0,
-            max_tokens=150,
+            # gpt-5.1+ uses max_completion_tokens instead of the deprecated max_tokens
+            max_completion_tokens=150,
         )
 
         return response.choices[0].message.content.strip()

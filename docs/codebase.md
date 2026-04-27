@@ -228,6 +228,39 @@ async def chat_stream(request: Request, body: ChatRequest,
 
 The handler creates a `RAGApproach` object with the user's identity and returns a `StreamingResponse`. FastAPI streams the response as the async generator yields lines.
 
+### Step 1b: Conversational shortcut (greetings)
+
+Before retrieval runs, `approach.py` checks whether the latest user message is a greeting or meta-question:
+
+```python
+# rag/approach.py
+if _is_conversational(user_message):
+    welcome_prompt = jinja_env.get_template("welcome.jinja2").render()
+    stream = await openai.chat.completions.create(
+        model=..., messages=[system, user_message], temperature=0.7, stream=True
+    )
+    # streams response, skips retrieval, citations, and usage entirely
+    return
+```
+
+`_is_conversational()` matches against `_GREETING_WORDS` — a set of explicit phrases (`"hi"`, `"hello"`, `"hey"`, `"what can you do"`, etc.). This fires at any point in the conversation, not just the first message. The `≤ 4 words` blanket rule was intentionally removed because short follow-up queries like `"compare them"` should still go through RAG.
+
+**`rag/prompts/welcome.jinja2`** is the system prompt for these conversational responses — it instructs the model to greet warmly and briefly describe its capabilities without referencing any documents.
+
+**`rag/prompts/system.jinja2`** is the grounding prompt used for all document-based responses. It instructs the model to cite sources by sequential number (`[1]`, `[2]`) rather than raw document IDs, and to use markdown formatting:
+
+```jinja2
+- Cite sources by their number like [1] or [2] immediately after each fact you use.
+SOURCES:
+{% for source in sources %}
+[{{ loop.index }}]: {{ source.content }}
+{% endfor %}
+```
+
+The frontend's `MarkdownWithCitations` component then maps `[1]` → `[2]` back to the actual citation objects from the `CitationsStreamChunk`.
+
+---
+
 ### Step 2: `RAGApproach.run()` in `rag/approach.py`
 
 The approach orchestrates 9 steps, yielding NDJSON lines as it goes:
@@ -457,6 +490,48 @@ Using constants instead of string literals prevents typos from silently failing.
 
 ---
 
+## Frontend: `app/frontend/src/`
+
+The React frontend is a single-page application built with Vite + TypeScript + Fluent UI v9.
+
+### Key files
+
+**`pages/Chat.tsx`** — the entire chat experience lives here. Key components:
+
+- **`Chat`** (root) — holds all state: `messages`, `phase` (`idle | thinking | streaming`), `AbortController` ref
+- **`BotAvatar`** — shared dark-slate circle icon used in message rows, welcome screen, and thinking indicator
+- **`WelcomeScreen`** — shown when `messages.length === 0`; renders the logo, capability pills, and starter question cards
+- **`MessageRow`** — renders one user or assistant turn; handles citations, feedback, thoughts panel, interrupted/retry state
+- **`MarkdownWithCitations`** — wraps `react-markdown`; replaces `[1]` patterns with superscript `<a>` links before rendering
+- **`CitationChip`** — individual source badge showing filename and relevance score
+
+**Streaming state machine** in `send()`:
+
+```
+phase = "thinking"   → bot not yet in messages array
+                       only the spinning ring indicator is visible
+
+first onDelta fires  → bot added to messages with initial content
+phase = "streaming"  → text streams into the bubble token by token
+
+onCitations fires    → citations attached; isStreaming = false
+phase = "idle"       → action bar (feedback, analysis, export) appears
+```
+
+**Stop / Retry pattern:**
+
+- Stop during `thinking`: inserts a bot message with `interrupted: true` and empty content — shows "Interrupted · Retry" with no bubble
+- Stop during `streaming`: marks the partial bot message `interrupted: true` — shows partial content + "Interrupted · Retry"
+- Retry: removes both the interrupted bot and its preceding user message, re-sends with explicit history to avoid React stale-closure issues
+
+**`api/api.ts`** — `chatStream()` reads the NDJSON stream line by line, parses each JSON chunk, and dispatches to the correct callback (`onThoughts`, `onDelta`, `onCitations`, `onUsage`, `onError`). Takes an optional `AbortSignal` for cancellation.
+
+**`api/models.ts`** — TypeScript mirror of the backend Pydantic models. `ChatMessage` is the UI-layer type (richer than the API `Message`): adds `citations`, `thoughts`, `isStreaming`, `interrupted`, `usage`, `error`.
+
+**`utils/sessionHistory.ts`** — localStorage-based session persistence when `USE_CHAT_HISTORY_COSMOS=false`.
+
+---
+
 ## How to Find Anything
 
 | Question | Look in |
@@ -478,6 +553,11 @@ Using constants instead of string literals prevents typos from silently failing.
 | How does conversation history work? | `chat_history/cosmos.py` (Cosmos DB) |
 | What are the streaming chunk types? | `models/chat.py` |
 | What are the search index field names? | `models/search.py` |
+| How does greeting detection work? | `rag/approach.py` — `_is_conversational()` + `_GREETING_WORDS` set |
+| Where is the welcome/greeting system prompt? | `rag/prompts/welcome.jinja2` |
+| How does the frontend stream responses? | `frontend/src/api/api.ts` — `chatStream()` with NDJSON line parsing |
+| How are citations rendered in the UI? | `frontend/src/pages/Chat.tsx` — `MarkdownWithCitations` component |
+| How does stop/retry work in the UI? | `frontend/src/pages/Chat.tsx` — `AbortController` ref + `interrupted` message field |
 | How do tests work? | `tests/unit/` (no Azure), `tests/integration/` (mocked Azure) |
 
 ---

@@ -74,6 +74,7 @@ export interface ChatMessage {
   citations: Citation[];
   thoughts: ThoughtStep[];
   isStreaming: boolean;
+  interrupted?: boolean;
   usage?: UsageInfo;
   error?: string;
 }

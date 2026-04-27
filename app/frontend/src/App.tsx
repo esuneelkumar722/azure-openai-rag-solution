@@ -56,31 +56,35 @@ export default function App() {
   const body = (
     <FluentProvider theme={webLightTheme} style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
       {/* Header */}
-      <div
-        style={{
-          padding: "12px 24px",
-          borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-          backgroundColor: tokens.colorNeutralBackground1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <Text size={500} weight="semibold">Azure OpenAI RAG Solution</Text>
+      <div style={{
+        padding: "0 24px",
+        height: 52,
+        borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+        backgroundColor: tokens.colorNeutralBackground1,
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        boxShadow: "0 1px 4px rgba(0,0,0,0.06)",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+          <Text size={400} weight="semibold" style={{ letterSpacing: "-0.2px" }}>
+            Document Assistant
+          </Text>
           {config && (
-            <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-              {[
-                config.use_semantic_ranker && "Semantic Ranker",
-                config.use_vectors && "Vector Search",
-                config.use_query_rewriting && "Query Rewriting",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </Text>
+            <div style={{ display: "flex", gap: 6 }}>
+              {config.use_semantic_ranker && (
+                <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 10,
+                  background: tokens.colorBrandBackground2, color: tokens.colorBrandForeground1 }}>
+                  Semantic
+                </span>
+              )}
+              {config.use_vectors && (
+                <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 10,
+                  background: tokens.colorNeutralBackground3, color: tokens.colorNeutralForeground2 }}>
+                  Vector
+                </span>
+              )}
+            </div>
           )}
         </div>
-        {/* Login button — only rendered when auth is enabled and MSAL is ready */}
         {config?.use_authentication && msalInstance && (
           <LoginButton scope={config.scope ?? ""} />
         )}

@@ -20,8 +20,6 @@ async def chat_stream(
         openai_client=request.app.state.openai_client,
         settings=request.app.state.settings,
         user_id=user.user_id,
-        # Pass group memberships so retrieval can apply group-based document ACL.
-        # Empty list means no group filtering — user sees all shared + own documents.
         user_groups=user.groups,
         session_id=body.session_id if request.app.state.settings.use_chat_history_cosmos else None,
         conversation_store=getattr(request.app.state, "conversation_store", None),
@@ -29,4 +27,12 @@ async def chat_stream(
     return StreamingResponse(
         approach.run(body.messages, body.overrides),
         media_type="application/x-ndjson",
+        headers={
+            # Disable proxy/nginx buffering so tokens stream word-by-word
+            # instead of being held until the full response is complete.
+            # Required for Azure Container Apps and any nginx-fronted deployment.
+            "X-Accel-Buffering": "no",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
     )

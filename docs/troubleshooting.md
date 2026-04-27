@@ -406,6 +406,95 @@ az identity federated-credential list \
 
 ---
 
+## Azure OpenAI gpt-5.1 Issues
+
+### `400 Bad Request` on every chat message — `max_tokens` not supported
+
+**Error:**
+```
+openai.BadRequestError: Error code: 400 — 'max_tokens' is not supported
+with this model. Use 'max_completion_tokens' instead.
+```
+
+**Cause:** `gpt-5.1` (and the o-series reasoning models) deprecated the `max_tokens` parameter. The query rewriter in `rag/query_rewriter.py` was still using the old parameter name.
+
+**Fix:** In `app/backend/rag/query_rewriter.py`, change:
+
+```python
+# WRONG
+max_tokens=150,
+
+# CORRECT
+max_completion_tokens=150,
+```
+
+---
+
+### Greetings (`"Hi"`, `"Hello"`) run the full RAG pipeline and show sources
+
+**Symptom:** Saying "Hi" mid-conversation shows retrieved document sources and takes several seconds, even though no document retrieval is needed.
+
+**Cause:** The conversational shortcut in `rag/approach.py` had a guard `and len(messages) == 1` which only skipped RAG for the very first message in a session. Any greeting sent after prior conversation ran through the full pipeline.
+
+**Fix:** Remove the `len(messages) == 1` guard:
+
+```python
+# WRONG — only fires for first-ever message
+if _is_conversational(user_message) and len(messages) == 1:
+
+# CORRECT — fires for greetings at any point in the conversation
+if _is_conversational(user_message):
+```
+
+Also removed the `≤ 4 words = conversational` blanket rule from `_is_conversational()` — short follow-up queries like "show me more" or "compare them" are valid RAG queries and should not be intercepted.
+
+---
+
+## Document Ingestion Issues
+
+### `AttributeError: 'float' object has no attribute 'x'` in document parser
+
+**When it occurs:** Running the ingestion pipeline on a PDF with the Azure Document Intelligence SDK v1.x.
+
+**Cause:** SDK v1.x changed the polygon format. Previously polygons were returned as objects with `.x` and `.y` attributes. SDK v1.x returns a flat `list[float]` in `[x0, y0, x1, y1, ...]` order.
+
+**Fix:** In `app/backend/ingestion/document_parser.py`, extract polygon coordinates using index pairs:
+
+```python
+# WRONG — SDK v0.x style
+polygon = [(p.x, p.y) for p in region.polygon]
+
+# CORRECT — SDK v1.x style
+raw = region.polygon or []
+polygon = [(raw[i], raw[i + 1]) for i in range(0, len(raw) - 1, 2)]
+```
+
+---
+
+## Streaming Issues
+
+### Responses appear all at once (not word-by-word) on Azure Container Apps
+
+**Symptom:** Locally, streaming works token-by-token. After deploying to Azure Container Apps (or behind nginx), the full response arrives in one chunk after a long delay.
+
+**Cause:** Azure Container Apps and nginx buffer the response body by default, accumulating all chunks before forwarding to the client.
+
+**Fix:** Add anti-buffering headers to the `StreamingResponse` in `app/backend/api/chat.py`:
+
+```python
+return StreamingResponse(
+    approach.run(body.messages, body.overrides),
+    media_type="application/x-ndjson",
+    headers={
+        "X-Accel-Buffering": "no",   # disables nginx buffering
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+    },
+)
+```
+
+---
+
 ## Getting Help
 
 If you encounter an error not listed here:

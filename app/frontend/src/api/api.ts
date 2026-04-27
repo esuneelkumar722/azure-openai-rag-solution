@@ -28,13 +28,18 @@ export interface StreamCallbacks {
   onError: (message: string) => void;
 }
 
-export async function chatStream(request: ChatRequest, callbacks: StreamCallbacks): Promise<void> {
+export async function chatStream(
+  request: ChatRequest,
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal,
+): Promise<void> {
   const authHeaders = await _authHeaders();
 
   const res = await fetch("/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify(request),
+    signal,
   });
 
   if (!res.ok || !res.body) {

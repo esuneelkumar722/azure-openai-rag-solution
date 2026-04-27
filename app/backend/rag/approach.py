@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -30,6 +31,27 @@ logger = logging.getLogger(__name__)
 _tracer = trace.get_tracer(__name__)
 _meter = metrics.get_meter(__name__)
 _PROMPTS_DIR = Path(__file__).parent / "prompts"
+
+# Short messages and greetings that should receive a friendly welcome response
+# instead of triggering the full RAG retrieval pipeline.
+_GREETING_WORDS = {
+    "hi", "hello", "hey", "howdy", "hiya", "yo",
+    "good morning", "good afternoon", "good evening",
+    "what can you do", "what are you", "who are you",
+    "how can you help", "what is this", "how does this work",
+    "what is your purpose", "help", "help me",
+}
+
+
+def _is_conversational(message: str) -> bool:
+    """
+    Returns True for greetings and meta-questions that should receive a warm
+    welcome instead of a RAG retrieval response.
+    Only explicit greeting/help phrases match — short follow-up queries like
+    "show me more" or "compare them" must still go through RAG.
+    """
+    clean = re.sub(r"[^\w\s]", "", message.strip().lower()).strip()
+    return any(clean == phrase or clean.startswith(phrase) for phrase in _GREETING_WORDS)
 
 # ── OTel custom metrics ────────────────────────────────────────────────────────
 # These appear as custom metrics in App Insights — build cost dashboards from them.
@@ -137,6 +159,34 @@ class RAGApproach:
                         len(stored),
                         self._session_id,
                     )
+
+            # --- Step 1b: Conversational shortcut for greetings / meta-questions ---
+            # When the user says "Hi", "Hello", or asks what the app does, skip the
+            # full retrieval pipeline and respond warmly without showing citations or
+            # token usage — these are not document queries.
+            user_message = messages[-1].content
+            if _is_conversational(user_message):
+                welcome_prompt = self._jinja_env.get_template("welcome.jinja2").render()
+                stream = await self._openai.chat.completions.create(
+                    model=self._settings.azure_openai_chat_deployment,
+                    messages=[
+                        {"role": "system", "content": welcome_prompt},
+                        {"role": "user", "content": user_message},
+                    ],
+                    temperature=0.7,
+                    stream=True,
+                )
+                full_response = ""
+                async for chunk in stream:
+                    if chunk.choices and chunk.choices[0].delta.content:
+                        delta = chunk.choices[0].delta.content
+                        full_response += delta
+                        yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
+                if self._session_id and self._conversation_store and self._settings.use_chat_history_cosmos:
+                    await self._conversation_store.save_turn(
+                        self._session_id, user_message, full_response
+                    )
+                return
 
             thoughts: list[ThoughtStep] = []
 
