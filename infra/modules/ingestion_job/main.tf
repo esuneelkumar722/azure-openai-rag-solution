@@ -96,7 +96,10 @@ resource "azurerm_container_app_job" "ingestion" {
   template {
     container {
       name   = "ingestion-job"
-      image  = "${var.registry_server}/ingestion-job:latest"
+      # Placeholder image for initial Terraform apply — the real ingestion-job image
+      # does not exist in ACR until GitHub Actions builds and pushes it.
+      # After the first CI/CD run, the job is updated to use the real image automatically.
+      image  = "mcr.microsoft.com/azuredocs/containerapps-helloworld:latest"
       cpu    = 1.0    # more CPU than the web app — Doc Intelligence + embedding is compute-heavy
       memory = "2Gi"
 

@@ -72,10 +72,14 @@ class DocumentParser:
             caption = ""
             for cap in figure.caption.content.split() if figure.caption else []:
                 caption += cap + " "
+            # SDK v1.x returns polygon as a flat list of floats [x0, y0, x1, y1, ...]
+            # not as objects with .x / .y attributes.
+            raw = region.polygon or []
+            polygon_pairs = [(raw[i], raw[i + 1]) for i in range(0, len(raw) - 1, 2)]
             figures.append(
                 FigureMetadata(
                     page_number=region.page_number,
-                    polygon=[(p.x, p.y) for p in (region.polygon or [])],
+                    polygon=polygon_pairs,
                     caption=caption.strip(),
                 )
             )
