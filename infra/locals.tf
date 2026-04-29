@@ -12,6 +12,9 @@ locals {
     # Storage account names: lowercase alphanumeric only, max 24 chars, globally unique
     storage               = "st${var.project_name}${var.environment}${local.token}"
     document_intelligence = "doci-${var.project_name}-${var.environment}-${local.token}"
+    # Speech accounts must be globally unique on the *.cognitiveservices.azure.com
+    # subdomain when AAD auth is enabled, so include the random token.
+    speech                = "spch-${var.project_name}-${var.environment}-${local.token}"
     # ACR names: alphanumeric only, max 50 chars, globally unique
     container_registry    = "acr${var.project_name}${var.environment}${local.token}"
     container_apps_env    = "cae-${var.project_name}-${var.environment}"

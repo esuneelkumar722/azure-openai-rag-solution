@@ -1,25 +1,10 @@
-"""
-Text-to-speech endpoint using Azure Cognitive Services Speech REST API.
-
-Why REST API instead of the Speech SDK:
-  The Azure Speech SDK requires a subscription key for most authentication paths.
-  The REST API accepts an Azure AD Bearer token (from DefaultAzureCredential /
-  managed identity), which keeps our zero-secrets policy consistent.
-
-Endpoint:
-  POST /speech
-  Body: {"text": "Hello world", "voice": "en-US-JennyNeural"}
-  Response: audio/mpeg (MP3 bytes)
-
-The frontend calls this after receiving a chat response to read it aloud.
-Uses the Azure Neural TTS v1 REST endpoint with SSML markup.
-"""
+"""Text-to-speech via Azure Speech REST API with AAD auth (zero-secrets)."""
 
 import logging
+import time
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 import httpx
-from azure.identity.aio import DefaultAzureCredential
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -27,8 +12,6 @@ from pydantic import BaseModel
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# Neural TTS voices that work well for enterprise applications.
-# Full list: https://learn.microsoft.com/azure/ai-services/speech-service/language-support
 _DEFAULT_VOICE = "en-US-JennyNeural"
 _AUDIO_FORMAT = "audio-16khz-32kbitrate-mono-mp3"
 
@@ -41,10 +24,6 @@ class SpeechRequest(BaseModel):
 
 
 def _build_ssml(text: str, voice: str, rate: str, pitch: str) -> str:
-    """
-    Builds SSML (Speech Synthesis Markup Language) for the TTS request.
-    SSML gives fine-grained control over voice, rate, and pitch.
-    """
     speak = Element("speak", version="1.0")
     speak.set("xmlns", "http://www.w3.org/2001/10/synthesis")
     speak.set("xml:lang", "en-US")
@@ -70,28 +49,54 @@ async def text_to_speech(request: Request, body: SpeechRequest) -> Response:
     if not body.text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty.")
 
-    # Acquire Azure AD token — same managed identity used by all other Azure SDKs
-    credential = DefaultAzureCredential()
-    try:
-        token = await credential.get_token("https://cognitiveservices.azure.com/.default")
-    finally:
-        await credential.close()
+    credential = request.app.state.credential
+    client = request.app.state.http_client
+
+    # AAD token cached at app level — AzureCliCredential on Windows spawns
+    # az.cmd subprocess per call (~3-4s). Token valid ~1h, refreshed 5 min early.
+    aad_cache = request.app.state.aad_token_cache
+    now = time.monotonic()
+    if not aad_cache["token"] or now >= aad_cache["expires_at"]:
+        t0 = time.monotonic()
+        raw = await credential.get_token("https://cognitiveservices.azure.com/.default")
+        aad_cache["token"] = raw.token
+        aad_cache["expires_at"] = now + max(raw.expires_on - time.time() - 300, 300)
+        logger.debug("get_token (fresh): %.2fs", time.monotonic()-t0)
+    else:
+        logger.debug("get_token (cached)")
 
     region = settings.azure_speech_region
-    url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+    tts_url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+
+    speech_account_name = settings.azure_speech_resource_id.split("/")[-1]
+    issue_token_url = f"https://{speech_account_name}.cognitiveservices.azure.com/sts/v1.0/issueToken"
     ssml = _build_ssml(body.text, body.voice, body.rate, body.pitch)
 
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            url,
-            content=ssml.encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {token.token}",
-                "Content-Type": "application/ssml+xml",
-                "X-Microsoft-OutputFormat": _AUDIO_FORMAT,
-                "User-Agent": "azure-openai-rag-solution",
-            },
-        )
+    token_cache = request.app.state.speech_token_cache
+    now = time.monotonic()
+    if not token_cache["token"] or now >= token_cache["expires_at"]:
+        t1 = time.monotonic()
+        token_resp = await client.post(issue_token_url, headers={"Authorization": f"Bearer {aad_cache['token']}"})
+        logger.debug("issueToken: %.2fs", time.monotonic()-t1)
+        if token_resp.status_code != 200:
+            logger.error("Speech issueToken failed %d: %s", token_resp.status_code, token_resp.text[:300])
+            raise HTTPException(status_code=502, detail=f"Failed to acquire Speech token (status {token_resp.status_code}).")
+        token_cache["token"] = token_resp.text
+        token_cache["expires_at"] = now + 540
+    speech_token = token_cache["token"]
+
+    t2 = time.monotonic()
+    response = await client.post(
+        tts_url,
+        content=ssml.encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {speech_token}",
+            "Content-Type": "application/ssml+xml",
+            "X-Microsoft-OutputFormat": _AUDIO_FORMAT,
+            "User-Agent": "azure-openai-rag-solution",
+        },
+    )
+    logger.debug("TTS synthesis: %.2fs  text_len=%d", time.monotonic()-t2, len(body.text))
 
     if response.status_code != 200:
         logger.error("Speech API returned %d: %s", response.status_code, response.text[:200])

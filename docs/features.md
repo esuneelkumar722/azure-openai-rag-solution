@@ -312,7 +312,14 @@ AZURE_CONTENT_UNDERSTANDING_ENDPOINT=https://...
 ```bash
 USE_SPEECH_OUTPUT=true
 AZURE_SPEECH_REGION=eastus2
+AZURE_SPEECH_RESOURCE_ID=/subscriptions/.../providers/Microsoft.CognitiveServices/accounts/<speech-resource-name>
 ```
+
+**Performance notes:** The speech endpoint uses multi-layer token caching to avoid expensive per-request operations:
+- AAD token cached at app level (~55 min TTL, avoids 3-4s `az.cmd` subprocess on Windows)
+- Speech token cached (~9 min TTL)
+- Persistent `httpx.AsyncClient` reuses TCP/TLS connections
+- Both tokens pre-warmed at startup for instant first response
 
 **Test it:**
 ```bash

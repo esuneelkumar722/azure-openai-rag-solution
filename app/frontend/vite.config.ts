@@ -13,6 +13,12 @@ export default defineConfig({
       "/config": "http://localhost:8000",
       "/health": "http://localhost:8000",
       "/content": "http://localhost:8000",
+      "/upload": "http://localhost:8000",
+      "/documents": "http://localhost:8000",
+      "/speech": "http://localhost:8000",
+      "/feedback": "http://localhost:8000",
+      "/history": "http://localhost:8000",
+      "/auth_setup": "http://localhost:8000",
     },
   },
 });

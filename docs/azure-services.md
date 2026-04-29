@@ -361,9 +361,21 @@ Azure AI Vision (Computer Vision v3.x) is retiring in September 2026. Azure Cont
 - Uses Azure Neural TTS voices (e.g., `en-US-JennyNeural`)
 - Authenticated with Bearer token (managed identity) — no API key needed
 
-**Not provisioned by Terraform:** The Speech Service is not currently deployed via Terraform. To use it, create an Azure Cognitive Services (Speech) resource in your subscription and set `AZURE_SPEECH_REGION` in `.env` to the region where it is deployed.
+**Terraform module:** `infra/modules/speech/`
 
-**Alternative:** Browser-native Speech Synthesis API — available in all modern browsers without any Azure service. For a development setup where cloud TTS is not needed, this is a zero-cost alternative.
+**Authentication flow:** The speech endpoint uses a two-step token exchange:
+1. AAD token acquired via `DefaultAzureCredential` (cached ~55 min at app level)
+2. Speech token acquired via `issueToken` endpoint using the custom domain URL (cached ~9 min)
+3. TTS REST API called with the Speech token
+
+**Performance:** Tokens are pre-warmed at startup and cached at the app level. A persistent `httpx.AsyncClient` reuses TCP/TLS connections. After initial warm-up, speech requests complete in 2-4 seconds.
+
+**Required settings:**
+```bash
+USE_SPEECH_OUTPUT=true
+AZURE_SPEECH_REGION=eastus2
+AZURE_SPEECH_RESOURCE_ID=/subscriptions/.../providers/Microsoft.CognitiveServices/accounts/<speech-resource-name>
+```
 
 **Cost:** Free tier: 500,000 characters/month Neural TTS. Standard: $16 per 1M characters Neural TTS.
 

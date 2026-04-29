@@ -1,7 +1,10 @@
 import logging
+import os
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import httpx
 from azure.identity.aio import DefaultAzureCredential
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.indexes.aio import SearchIndexClient
@@ -74,7 +77,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             server_app_id=settings.azure_server_app_id,
         )
 
-    credential = DefaultAzureCredential()
+    credential = DefaultAzureCredential(
+        # Skip IMDS probe locally (no AZURE_CLIENT_ID) — avoids ~45s startup delay.
+        exclude_managed_identity_credential=not os.getenv("AZURE_CLIENT_ID"),
+    )
 
     # Async token provider for Azure OpenAI — explicit so it's easy to understand
     async def openai_token_provider() -> str:
@@ -82,6 +88,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         return token.token
 
     app.state.settings = settings
+    app.state.credential = credential
+    app.state.speech_token_cache = {"token": None, "expires_at": 0.0}
+    app.state.aad_token_cache = {"token": None, "expires_at": 0.0}
+
+    # Pre-warm speech tokens so first read-aloud click responds immediately
+    if (settings.use_speech_input or settings.use_speech_output) and settings.azure_speech_resource_id:
+        aad_token = await credential.get_token("https://cognitiveservices.azure.com/.default")
+        speech_account_name = settings.azure_speech_resource_id.split("/")[-1]
+        issue_token_url = f"https://{speech_account_name}.cognitiveservices.azure.com/sts/v1.0/issueToken"
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.post(issue_token_url, headers={"Authorization": f"Bearer {aad_token.token}"})
+            if resp.status_code == 200:
+                app.state.speech_token_cache = {"token": resp.text, "expires_at": time.monotonic() + 540}
+                logger.info("Speech token pre-warmed at startup.")
 
     app.state.openai_client = AsyncAzureOpenAI(
         azure_endpoint=settings.azure_openai_endpoint,
@@ -135,10 +155,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         app.state.conversation_store = None
 
+    # Persistent HTTP client — reuses TCP/TLS connections to Azure Speech (saves 2-3s per request)
+    app.state.http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=5.0)
+    )
+
     yield
 
     # Graceful shutdown — close all async clients
     await app.state.search_client.close()
     await app.state.index_client.close()
     await app.state.blob_client.close()
+    await app.state.http_client.aclose()
     await credential.close()

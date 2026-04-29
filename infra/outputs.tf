@@ -23,6 +23,16 @@ output "document_intelligence_endpoint" {
   value = module.document_intelligence.endpoint
 }
 
+output "speech_region" {
+  value       = try(module.speech[0].region, "")
+  description = "Region of the Azure Speech resource (empty when speech features are disabled)."
+}
+
+output "speech_resource_id" {
+  value       = try(module.speech[0].account_id, "")
+  description = "Resource ID of the Azure Speech account (empty when speech features are disabled)."
+}
+
 output "container_registry_server" {
   value = module.container_registry.login_server
 }

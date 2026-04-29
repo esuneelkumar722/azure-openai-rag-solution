@@ -58,6 +58,10 @@ class Settings(BaseSettings):
 
     # ----- Azure Speech (feature: use_speech_input / use_speech_output) -----
     azure_speech_region: str = "eastus2"
+    # Full ARM resource ID of the Speech account, used to mint short-lived
+    # Speech tokens via /sts/v1.0/issueToken when authenticating with Entra ID.
+    # Populated from `terraform output speech_resource_id` (env: AZURE_SPEECH_RESOURCE_ID).
+    azure_speech_resource_id: str = ""
 
     # ----- Authentication (feature: use_authentication) -----
     azure_client_app_id: str = ""

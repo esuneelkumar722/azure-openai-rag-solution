@@ -42,7 +42,7 @@ WITH remote state (correct):
 
 ### Where State is Stored
 
-The state is stored in the **same storage account** as the application blobs (`staoairagdev494b45`), in a separate container named `tfstate`. Using the same storage account avoids creating additional Azure services and means both your developer account and the managed identity already have `Storage Blob Data Contributor` access — no additional RBAC setup needed.
+The state is stored in the **same storage account** as the application blobs, in a separate container named `tfstate`. Using the same storage account avoids creating additional Azure services and means both your developer account and the managed identity already have `Storage Blob Data Contributor` access — no additional RBAC setup needed.
 
 **Container:** `tfstate`
 **State file key:** `aoairag.tfstate`
@@ -59,14 +59,75 @@ If you run `terraform destroy`, the storage account (and its `tfstate` container
 
 ```bash
 az storage blob download \
-  --account-name staoairagdev494b45 \
+  --account-name <your-storage-account> \
   --container-name tfstate \
   --name aoairag.tfstate \
   --file aoairag.tfstate.backup \
   --auth-mode login
 ```
 
-Restore by re-running `terraform init` after `terraform apply` recreates the storage account, then copy the file back.
+### Recreating Infrastructure After Destroy
+
+When you run `terraform destroy`, the state backend storage account is destroyed too. This creates a chicken-and-egg problem: Terraform needs the backend to initialize, but the backend was destroyed. Follow these steps to recover:
+
+1. **Set the correct subscription:**
+   ```bash
+   az account set --subscription "your-subscription-name"
+   ```
+
+2. **Create the resource group (if destroyed):**
+   ```bash
+   az group create --name rg-aoairag-dev --location eastus2
+   ```
+
+3. **Create a new storage account for state:**
+   ```bash
+   az storage account create --name <new-storage-account> --resource-group rg-aoairag-dev --location eastus2 --sku Standard_LRS --allow-blob-public-access false
+   ```
+
+4. **Create the tfstate container:**
+   ```bash
+   az storage container create --name tfstate --account-name <new-storage-account> --auth-mode login
+   ```
+
+5. **Assign yourself Storage Blob Data Contributor on the new account:**
+   ```bash
+   az role assignment create --assignee $(az ad signed-in-user show --query id -o tsv) --role "Storage Blob Data Contributor" --scope /subscriptions/<sub-id>/resourceGroups/rg-aoairag-dev/providers/Microsoft.Storage/storageAccounts/<new-storage-account>
+   ```
+   RBAC propagation can take up to 10 minutes.
+
+6. **Update `providers.tf`** — change `storage_account_name` to match the new account name.
+
+7. **Re-initialize and apply:**
+   ```bash
+   cd infra
+   terraform init -reconfigure
+   terraform apply
+   ```
+
+8. **If Terraform created a different storage account** (because `random_string` generated a new suffix), update `providers.tf` again with the Terraform-created name, then:
+   ```bash
+   terraform init -reconfigure
+   terraform state push errored.tfstate   # if apply saved state locally before failing
+   terraform apply
+   ```
+
+9. **Import manually-created resources** if Terraform reports conflicts:
+   ```bash
+   terraform import azurerm_resource_group.main /subscriptions/<sub-id>/resourceGroups/rg-aoairag-dev
+   ```
+
+10. **Update `.env` from new outputs:**
+    ```bash
+    terraform output
+    ```
+    Copy the new endpoints into `.env`.
+
+11. **Re-index documents:**
+    ```bash
+    cd ../app/backend
+    python prepdocs.py --dir ../../data/
+    ```
 
 ---
 
@@ -91,6 +152,7 @@ infra/
     ├── container_apps/         Container App + managed identity + OIDC credential
     ├── ingestion_job/          Container Apps Job + Event Grid + KEDA trigger
     ├── monitoring/             Log Analytics + Application Insights
+    ├── speech/                 Azure Speech Service (optional — use_speech_output_azure)
     ├── cosmos/                 Cosmos DB (optional — use_chat_history_cosmos)
     └── ai_foundry/             AI Foundry Hub + Project (optional — use_ai_project)
 ```
@@ -448,4 +510,6 @@ terraform destroy
 
 Destroys everything in `rg-aoairag-dev`. Takes ~5 minutes. All data (indexed documents, conversation history, blobs) is permanently deleted.
 
-**Cost-saving tip:** `terraform destroy` between development sessions and `terraform apply` to recreate — you pay only for the time resources exist. The Terraform state file (`infra/.terraform/`) preserves the configuration.
+**Important:** `terraform destroy` also destroys the state backend storage account. See [Recreating Infrastructure After Destroy](#recreating-infrastructure-after-destroy) for the full recovery workflow.
+
+**Cost-saving tip:** `terraform destroy` between development sessions and `terraform apply` to recreate — you pay only for the time resources exist. Budget ~15 minutes for recreation and ~5 minutes for document re-indexing.

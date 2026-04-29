@@ -22,6 +22,11 @@ locals {
     # Azure Document Intelligence
     AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT = module.document_intelligence.endpoint
 
+    # Azure Speech (only meaningful when use_speech_input or use_speech_output = true).
+    # try() returns "" when the module has count=0 and the output doesn't exist.
+    AZURE_SPEECH_REGION   = try(module.speech[0].region, var.location)
+    AZURE_SPEECH_RESOURCE_ID = try(module.speech[0].account_id, "")
+
     # Azure Application Insights
     APPLICATIONINSIGHTS_CONNECTION_STRING = module.monitoring.app_insights_connection_string
 

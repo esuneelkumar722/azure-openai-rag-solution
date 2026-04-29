@@ -83,15 +83,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # ── STARTUP ──────────────────────────────────────────────────────────────
     _setup_telemetry(app)                          # configure App Insights
 
-    credential = DefaultAzureCredential()          # uses az login locally, managed identity in prod
+    credential = DefaultAzureCredential(
+        exclude_managed_identity_credential=not os.getenv("AZURE_CLIENT_ID"),
+    )
 
     app.state.settings = settings                  # Pydantic settings (reads .env)
+    app.state.credential = credential              # shared across speech, etc.
+    app.state.speech_token_cache = {"token": None, "expires_at": 0.0}
+    app.state.aad_token_cache = {"token": None, "expires_at": 0.0}
+
+    # Pre-warm speech tokens so first read-aloud click responds immediately
+    if (settings.use_speech_input or settings.use_speech_output) and settings.azure_speech_resource_id:
+        # ... acquires AAD + Speech tokens at startup
+
     app.state.openai_client = AsyncAzureOpenAI(...)
     app.state.search_client = SearchClient(...)
     app.state.index_client = SearchIndexClient(...)
     app.state.blob_client = BlobServiceClient(...)
     app.state.status_store = IngestionStatusStore(...)  # Table Storage
     app.state.feedback_store = FeedbackStore(...)       # Table Storage
+    app.state.http_client = httpx.AsyncClient(...)      # persistent for speech
 
     if settings.use_chat_history_cosmos:
         app.state.conversation_store = CosmosConversationStore(...)
@@ -104,10 +115,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await app.state.search_client.close()
     await app.state.index_client.close()
     await app.state.blob_client.close()
+    await app.state.http_client.aclose()
     await credential.close()
 ```
 
 **Key insight:** Everything in `app.state` is shared across all requests. This is safe because the Azure SDK clients are stateless for reads (they don't hold conversation-level state). Connections are pooled internally by the SDK.
+
+The `credential` is shared with `api/speech.py` to avoid creating a new `DefaultAzureCredential` per request. On Windows, `AzureCliCredential.get_token()` spawns an `az.cmd` subprocess (~3-4s), so AAD tokens are cached at the app level with ~55 min TTL. Speech tokens are also cached (~9 min TTL) and pre-warmed at startup. A persistent `httpx.AsyncClient` reuses TCP/TLS connections to Azure Speech endpoints.
 
 Each API endpoint accesses these clients via `request.app.state`:
 ```python

@@ -84,6 +84,40 @@ az account set --subscription "your-subscription-name"
 
 ## Terraform Issues
 
+### `terraform init` fails with "no such host" for storage account
+
+**Error:**
+```
+Error: Failed to get existing workspaces: storage: service returned without a response body
+dial tcp: lookup staoairagdevXXXXXX.blob.core.windows.net: no such host
+```
+
+**Cause:** The Terraform backend storage account was destroyed (by `terraform destroy` or manual deletion). The `providers.tf` backend block still references the old account name.
+
+**Fix:** See the [Recreating Infrastructure After Destroy](deployment.md#recreating-infrastructure-after-destroy) workflow in the deployment guide. In short: create a new storage account + tfstate container, assign `Storage Blob Data Contributor` to yourself, update `providers.tf` with the new account name, and run `terraform init -reconfigure`.
+
+---
+
+### `terraform apply` fails with 409 RoleAssignmentExists
+
+**Error:**
+```
+Status=409 Code="RoleAssignmentExists" Message="The role assignment already exists."
+```
+
+**Cause:** A role assignment was created manually (e.g., via `az role assignment create`) before Terraform tried to create it.
+
+**Fix:** Import the existing assignment into Terraform state:
+```bash
+# Find the full role assignment ID
+az role assignment list --assignee <your-object-id> --scope <resource-scope> --query "[].id" -o tsv
+
+# Import it
+terraform import 'azurerm_role_assignment.dev_storage_blob' "<full-role-assignment-id>"
+```
+
+---
+
 ### `InsufficientResourcesAvailable` for Azure AI Search
 
 **Error:**
@@ -326,6 +360,86 @@ build-backend = "setuptools.build_meta"
 ---
 
 ## Runtime Issues
+
+### Backend startup takes 30-45 seconds locally
+
+**Symptom:** After running `python main.py`, `Application startup complete` does not appear for 30-45 seconds.
+
+**Cause:** `DefaultAzureCredential` probes the IMDS (Instance Metadata Service) endpoint at `169.254.169.254`. This endpoint only exists on Azure VMs and Container Apps. On a local machine, the probe times out after ~45 seconds before falling back to `AzureCliCredential`.
+
+**Fix:** In `core/azure_clients.py`, the credential is configured to skip the IMDS probe when `AZURE_CLIENT_ID` is not set (local development):
+```python
+credential = DefaultAzureCredential(
+    exclude_managed_identity_credential=not os.getenv("AZURE_CLIENT_ID"),
+)
+```
+
+If you see slow startup, verify this line is present. In production (Container Apps), `AZURE_CLIENT_ID` is set by Terraform, so managed identity is used normally.
+
+---
+
+### Speech TTS returns 502 Bad Gateway
+
+**Error:**
+```
+Speech issueToken failed 401: ...
+Azure Speech Service returned status 502
+```
+
+**Cause:** The `issueToken` URL used the regional endpoint (`https://{region}.api.cognitive.microsoft.com/sts/v1.0/issueToken`) instead of the custom domain endpoint. AAD (Bearer token) authentication requires the custom domain URL.
+
+**Fix:** In `api/speech.py`, the `issueToken` URL must use the Speech resource's custom domain:
+```python
+speech_account_name = settings.azure_speech_resource_id.split("/")[-1]
+issue_token_url = f"https://{speech_account_name}.cognitiveservices.azure.com/sts/v1.0/issueToken"
+```
+
+The `AZURE_SPEECH_RESOURCE_ID` setting must contain the full ARM resource ID (e.g., `/subscriptions/.../providers/Microsoft.CognitiveServices/accounts/spch-aoairag-dev-5vqomw`).
+
+---
+
+### Speech read-aloud is slow (10-15 seconds)
+
+**Symptom:** Clicking the speaker icon takes 10-15 seconds to produce audio, even for short text.
+
+**Cause:** Multiple compounding delays:
+1. Creating a new `DefaultAzureCredential` per request (~1-2s)
+2. `AzureCliCredential.get_token()` spawns `az.cmd` subprocess on Windows (~3-4s per call)
+3. Creating a new `httpx.AsyncClient` per request (TCP+TLS handshake ~1-2s)
+4. Acquiring a Speech token via `issueToken` (~1-2s)
+
+**Fix:** The application uses a multi-layer caching strategy:
+- **Shared credential:** `app.state.credential` is created once at startup and reused
+- **AAD token cache:** `app.state.aad_token_cache` caches the Cognitive Services AAD token (~55 min TTL)
+- **Speech token cache:** `app.state.speech_token_cache` caches the Speech `issueToken` result (~9 min TTL)
+- **Persistent HTTP client:** `app.state.http_client` reuses TCP/TLS connections
+- **Pre-warming:** Both tokens are acquired at startup so the first request is fast
+
+After these optimizations, subsequent speech requests complete in 2-4 seconds (TTS synthesis time only).
+
+---
+
+### Wrong subscription/tenant causes 403 or resource-not-found errors
+
+**Symptom:** Chat returns errors like "resource not found" or 403 Forbidden, even though resources exist.
+
+**Cause:** You are logged into the wrong Azure subscription or tenant. Common when multiple subscriptions exist across different tenants.
+
+**Fix:**
+```bash
+# Check which subscription is active
+az account show --query "{name:name, tenantId:tenantId}" -o table
+
+# List all subscriptions
+az account list --output table
+
+# Switch to the correct one
+az account set --subscription "your-subscription-name"
+```
+
+If you have subscriptions across multiple tenants, ensure you are in the correct tenant. The tenant ID is shown in the `az account show` output.
+
+---
 
 ### "No changes" after uploading a document
 

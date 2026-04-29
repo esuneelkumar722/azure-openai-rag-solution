@@ -30,6 +30,9 @@ env/
 *.tfstate
 *.tfstate.backup
 *.tfplan
+*.tfplan.bin
+tfplan.bin
+errored.tfstate
 terraform.tfvars
 terraform.tfvars.json
 override.tf
@@ -62,3 +65,7 @@ app/backend/.dockerignore
 # Logs
 *.log
 logs/
+
+# Test artifacts
+*.mp3
+body.json

@@ -71,6 +71,18 @@ module "document_intelligence" {
   tags                = local.tags
 }
 
+# Azure AI Speech — provisioned only when speech features are enabled so
+# we don't pay for an idle Cognitive Services account on baseline deployments.
+module "speech" {
+  count  = (var.use_speech_input || var.use_speech_output) ? 1 : 0
+  source = "./modules/speech"
+
+  resource_group_name = azurerm_resource_group.main.name
+  location            = var.location
+  account_name        = local.names.speech
+  tags                = local.tags
+}
+
 module "container_registry" {
   source = "./modules/container_registry"
 
@@ -166,9 +178,26 @@ resource "azurerm_role_assignment" "mi_storage" {
   principal_id         = local.mi_principal_id
 }
 
+# Status store + feedback store live in Azure Table Storage on the same
+# account. The Blob role does not grant Table data plane access, so we
+# need this separate assignment to read/write Table entities.
+resource "azurerm_role_assignment" "mi_storage_table" {
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = local.mi_principal_id
+}
+
 resource "azurerm_role_assignment" "mi_doc_intel" {
   scope                = module.document_intelligence.account_id
   role_definition_name = "Cognitive Services User"
+  principal_id         = local.mi_principal_id
+}
+
+# Container App managed identity → call Azure Speech via AAD token
+resource "azurerm_role_assignment" "mi_speech" {
+  count                = (var.use_speech_input || var.use_speech_output) ? 1 : 0
+  scope                = module.speech[0].account_id
+  role_definition_name = "Cognitive Services Speech User"
   principal_id         = local.mi_principal_id
 }
 
@@ -209,10 +238,26 @@ resource "azurerm_role_assignment" "dev_storage" {
   principal_id         = var.user_object_id
 }
 
+# Same Table-data-plane gap for the developer running locally with `az login`.
+resource "azurerm_role_assignment" "dev_storage_table" {
+  count                = local.assign_to_user ? 1 : 0
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.user_object_id
+}
+
 resource "azurerm_role_assignment" "dev_doc_intel" {
   count                = local.assign_to_user ? 1 : 0
   scope                = module.document_intelligence.account_id
   role_definition_name = "Cognitive Services User"
+  principal_id         = var.user_object_id
+}
+
+# Developer (running app locally with `az login`) → call Azure Speech via AAD token
+resource "azurerm_role_assignment" "dev_speech" {
+  count                = (local.assign_to_user && (var.use_speech_input || var.use_speech_output)) ? 1 : 0
+  scope                = module.speech[0].account_id
+  role_definition_name = "Cognitive Services Speech User"
   principal_id         = var.user_object_id
 }
 
