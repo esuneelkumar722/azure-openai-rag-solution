@@ -11,11 +11,22 @@ from api.history import router as history_router
 from api.speech import router as speech_router
 from api.upload import router as upload_router
 from core.azure_clients import lifespan
-from fastapi import FastAPI
+from core.rate_limiter import limiter
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from slowapi.errors import RateLimitExceeded
 
 _STATIC_DIR = Path(__file__).parent / "static"
+
+
+async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "Too many requests. Please slow down and try again."},
+        headers={"Retry-After": "60"},
+    )
 
 
 def create_app() -> FastAPI:
@@ -25,6 +36,9 @@ def create_app() -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
 
     app.add_middleware(
         CORSMiddleware,

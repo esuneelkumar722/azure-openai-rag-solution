@@ -160,6 +160,31 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=5.0)
     )
 
+    if settings.use_semantic_cache:
+        from rag.semantic_cache import SemanticCache
+        semantic_cache = SemanticCache(
+            index_client=app.state.index_client,
+            search_endpoint=settings.azure_search_endpoint,
+            credential=credential,
+            similarity_threshold=settings.cache_similarity_threshold,
+            ttl_seconds=settings.cache_ttl_seconds,
+        )
+        await semantic_cache.ensure_index()
+        app.state.semantic_cache = semantic_cache
+        logger.info("Semantic cache initialised (index: rag-cache).")
+    else:
+        app.state.semantic_cache = None
+
+    if settings.use_content_safety and settings.azure_content_safety_endpoint:
+        from azure.ai.contentsafety.aio import ContentSafetyClient
+        app.state.content_safety_client = ContentSafetyClient(
+            endpoint=settings.azure_content_safety_endpoint,
+            credential=credential,
+        )
+        logger.info("Azure Content Safety client initialised.")
+    else:
+        app.state.content_safety_client = None
+
     yield
 
     # Graceful shutdown — close all async clients
@@ -167,4 +192,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await app.state.index_client.close()
     await app.state.blob_client.close()
     await app.state.http_client.aclose()
+    if app.state.content_safety_client:
+        await app.state.content_safety_client.close()
     await credential.close()

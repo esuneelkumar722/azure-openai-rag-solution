@@ -98,6 +98,10 @@ class Retriever:
 
         return results
 
+    async def embed_query(self, text: str) -> list[float]:
+        """Embeds a text string using the configured embedding model."""
+        return await self._embed(text)
+
     async def _embed(self, text: str) -> list[float]:
         response = await self._openai.embeddings.create(
             input=text,

@@ -46,3 +46,8 @@ output "app_insights_connection_string" {
   value     = module.monitoring.app_insights_connection_string
   sensitive = true
 }
+
+output "content_safety_endpoint" {
+  value       = try(module.content_safety[0].endpoint, "")
+  description = "Azure AI Content Safety endpoint (empty when use_content_safety = false)."
+}

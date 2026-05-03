@@ -6,6 +6,7 @@ from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.identity.aio import DefaultAzureCredential
 from core.authentication import UserContext, get_current_user
 from core.config import settings
+from core.rate_limiter import UPLOAD_RATE_LIMIT, limiter
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from ingestion.pipeline import IngestionPipeline
 from pydantic import BaseModel
@@ -23,6 +24,7 @@ class UploadResponse(BaseModel):
 
 
 @router.post("/upload", response_model=UploadResponse)
+@limiter.limit(UPLOAD_RATE_LIMIT)
 async def upload_document(
     request: Request,
     file: UploadFile,

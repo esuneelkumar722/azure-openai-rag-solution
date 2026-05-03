@@ -46,6 +46,10 @@ def create_app() -> FastAPI:
     # CORS for local frontend development
     app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], ...)
 
+    # Rate limiter — wired via slowapi middleware + custom 429 handler
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
+
     # Register all API route handlers
     app.include_router(health_router)
     app.include_router(config_router)
@@ -108,6 +112,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.conversation_store = CosmosConversationStore(...)
     if settings.use_authentication:
         app.state.auth_helper = AuthHelper(...)
+    if settings.use_content_safety:
+        app.state.content_safety_client = ContentSafetyClient(...)  # Gate 1 + Gate 2
+    if settings.use_semantic_cache:
+        cache = SemanticCache(...)
+        await cache.ensure_index()           # creates rag-cache index if absent
+        app.state.semantic_cache = cache
 
     yield  # ← application runs here, handling requests
 
@@ -220,27 +230,46 @@ The `UserContext` flows from the route handler into the RAG pipeline, where it i
 
 Here is a complete walkthrough of what happens when a user sends: `"What health insurance plans are available?"`
 
-### Step 1: HTTP arrives at `api/chat.py`
+### Step 1: HTTP arrives at `api/chat.py` (with pre-pipeline guards)
+
+Before `RAGApproach` is created, three guards run:
+
+1. **Rate limiter** — `@limiter.limit(CHAT_RATE_LIMIT)` checks the per-user JWT `oid` bucket. Returns HTTP 429 if exceeded.
+2. **JWT validation** — `Depends(get_current_user)` validates the Bearer token and extracts `UserContext`.
+3. **Content Safety Gate 1** — when `USE_CONTENT_SAFETY=true`, the user's message is checked before any expensive operations run. Returns HTTP 400 if flagged.
 
 ```python
 # api/chat.py
 @router.post("/chat/stream")
+@limiter.limit(CHAT_RATE_LIMIT)                               # Guard 1: rate limit
 async def chat_stream(request: Request, body: ChatRequest,
-                      user: Annotated[UserContext, Depends(get_current_user)]):
+                      user: Annotated[UserContext, Depends(get_current_user)]):  # Guard 2: JWT
+    settings = request.app.state.settings
+
+    # Guard 3: Content Safety Gate 1 (input)
+    if settings.use_content_safety and content_safety_client:
+        result = await check_text(client=content_safety_client,
+                                   text=body.messages[-1].content,
+                                   block_threshold=settings.content_safety_block_threshold)
+        if not result.is_safe:
+            raise HTTPException(status_code=400, detail=f"Message blocked ({result.flagged_category}).")
+
     approach = RAGApproach(
         search_client=request.app.state.search_client,
         openai_client=request.app.state.openai_client,
-        settings=request.app.state.settings,
+        settings=settings,
         user_id=user.user_id,
         user_groups=user.groups,
-        session_id=body.session_id,
-        conversation_store=request.app.state.conversation_store,
+        session_id=body.session_id if settings.use_chat_history_cosmos else None,
+        conversation_store=getattr(request.app.state, "conversation_store", None),
+        content_safety_client=getattr(request.app.state, "content_safety_client", None),
+        semantic_cache=getattr(request.app.state, "semantic_cache", None),
     )
     return StreamingResponse(approach.run(body.messages, body.overrides),
                              media_type="application/x-ndjson")
 ```
 
-The handler creates a `RAGApproach` object with the user's identity and returns a `StreamingResponse`. FastAPI streams the response as the async generator yields lines.
+The handler creates a `RAGApproach` with all optional clients passed via `getattr` with `None` fallback — endpoints do not need to know whether Content Safety or caching are enabled.
 
 ### Step 1b: Conversational shortcut (greetings)
 
@@ -277,40 +306,64 @@ The frontend's `MarkdownWithCitations` component then maps `[1]` → `[2]` back 
 
 ### Step 2: `RAGApproach.run()` in `rag/approach.py`
 
-The approach orchestrates 9 steps, yielding NDJSON lines as it goes:
+The approach orchestrates 11 steps, yielding NDJSON lines as it goes:
 
 ```python
 # rag/approach.py (simplified)
 async def run(self, messages, overrides) -> AsyncGenerator[str, None]:
 
-    # 1. Load conversation history (if Cosmos enabled + session_id provided)
+    # 1. Load conversation history (history_messages kept separate for budget trimming)
+    history_messages, current_messages = [], list(messages)
     if self._session_id and self._conversation_store:
-        stored = await self._conversation_store.get_history(self._session_id)
-        messages = stored + list(messages)
+        history_messages = await self._conversation_store.get_history(self._session_id)
 
-    # 2. Rewrite query (if multi-turn and USE_QUERY_REWRITING=true)
-    if use_rewriting and len(messages) > 1:
-        query = await self._query_rewriter.rewrite(messages)
-        # yield thought step showing the rewritten query
-    else:
-        query = messages[-1].content
+    user_message = current_messages[-1].content
+    query_embedding: list[float] | None = None
+
+    # 2. Semantic cache lookup (skipped if session_id or ACL user)
+    if self._should_cache and self._semantic_cache:
+        query_embedding = await self._retriever.embed_query(user_message)
+        cache_entry = await self._semantic_cache.lookup(query_embedding)
+        if cache_entry:
+            # Stream cached response — 0 tokens, no GPT call
+            for token in cache_entry.response_text:
+                yield DeltaStreamChunk(content=token).model_dump_json() + "\n"
+            # ... emit cached citations and usage(0 tokens)
+            return
+
+    # 3. Rewrite query (if multi-turn and USE_QUERY_REWRITING=true)
+    all_messages = history_messages + current_messages
+    query = await self._query_rewriter.rewrite(all_messages) if len(all_messages) > 1 else user_message
 
     yield ThoughtsStreamChunk(thoughts=[...]).model_dump_json() + "\n"
 
-    # 3. Retrieve from Azure AI Search
-    search_results = await self._retriever.search(query, overrides,
-                                                   user_id=self._user_id,
-                                                   user_groups=self._user_groups)
+    # 4. Retrieve from Azure AI Search (reuses query_embedding from step 2 if available)
+    search_results = await self._retriever.search(
+        query, overrides, user_id=self._user_id, user_groups=self._user_groups,
+        query_embedding=query_embedding,   # avoids re-embedding on cache miss
+    )
 
-    # 4. Build grounded system prompt
-    system_prompt = jinja_env.get_template("system.jinja2").render(sources=search_results)
+    # 5. Context budget: trim sources (lowest-scored) and history (oldest) if needed
+    budget = fit_to_budget(
+        system_base=jinja_env.get_template("system.jinja2").render(sources=[]),
+        history=history_messages,
+        current_messages=current_messages,
+        sources=search_results,
+        context_limit=settings.chat_context_limit,
+        completion_reserve=settings.chat_completion_reserve,
+    )
 
-    # 5. Stream GPT response
+    # 6. Build grounded system prompt (with budget-trimmed sources)
+    system_prompt = jinja_env.get_template("system.jinja2").render(sources=budget.sources)
+
+    # 7. Stream GPT response
     stream = await self._openai.chat.completions.create(
         model=settings.azure_openai_chat_deployment,
-        messages=[{"role":"system","content":system_prompt}, ...messages],
+        messages=[{"role":"system","content":system_prompt},
+                  *[{"role":m.role,"content":m.content} for m in budget.history],
+                  *[{"role":m.role,"content":m.content} for m in current_messages]],
         stream=True,
-        stream_options={"include_usage": True},  # get token counts
+        stream_options={"include_usage": True},
     )
     full_response = ""
     async for chunk in stream:
@@ -320,25 +373,36 @@ async def run(self, messages, overrides) -> AsyncGenerator[str, None]:
         if chunk.usage:
             prompt_tokens, completion_tokens = chunk.usage.prompt_tokens, chunk.usage.completion_tokens
 
-    # 6. Emit citations with relevance scores
+    # 7b. Content Safety Gate 2 (output check — after streaming)
+    if self._content_safety_client and settings.use_content_safety:
+        result = await check_text(self._content_safety_client, full_response,
+                                   settings.content_safety_block_threshold)
+        if not result.is_safe:
+            yield ErrorStreamChunk(error=f"Response blocked ({result.flagged_category}).").model_dump_json() + "\n"
+            return  # skip citations and cache store
+
+    # 8. Emit citations with relevance scores
     citations = [Citation(id=r.id, title=r.title, url=r.source_url,
-                          relevance_pct=round((r.reranker_score/4.0)*100)) for r in search_results]
+                          relevance_pct=round((r.reranker_score/4.0)*100)) for r in budget.sources]
     yield CitationsStreamChunk(citations=citations).model_dump_json() + "\n"
 
-    # 7. Emit usage and cost
+    # 8b. Store in semantic cache (reuses query_embedding — not recomputed)
+    if self._should_cache and self._semantic_cache and query_embedding:
+        await self._semantic_cache.store(user_message, query_embedding,
+                                          full_response, json.dumps([c.model_dump() for c in citations]))
+
+    # 9. Emit usage and cost
     cost = (prompt_tokens/1_000_000)*3.75 + (completion_tokens/1_000_000)*15.00
     yield UsageStreamChunk(prompt_tokens=prompt_tokens, ..., estimated_cost_usd=cost).model_dump_json() + "\n"
 
-    # 8. Emit custom OTel metrics (visible in App Insights)
+    # 10. Emit custom OTel metrics (visible in App Insights)
     _metric_prompt_tokens.add(prompt_tokens)
-    _metric_chunks_retrieved.record(len(search_results))
+    _metric_chunks_retrieved.record(len(budget.sources))
     _metric_estimated_cost_usd.record(cost)
 
-    # 9. Save turn to Cosmos DB
+    # 11. Save turn to Cosmos DB
     if self._session_id and self._conversation_store:
-        await self._conversation_store.save_turn(self._session_id,
-                                                   messages[-1].content,
-                                                   full_response)
+        await self._conversation_store.save_turn(self._session_id, user_message, full_response)
 ```
 
 ### Step 3: Query Rewriting in `rag/query_rewriter.py`
@@ -554,9 +618,13 @@ phase = "idle"       → action bar (feedback, analysis, export) appears
 | Where is a specific endpoint? | `api/*.py` (each file = one endpoint group) |
 | How is configuration read? | `core/config.py` (Pydantic Settings from `.env`) |
 | How does authentication work? | `core/authentication.py` (AuthHelper + UserContext) |
-| How does the RAG pipeline work? | `rag/approach.py` (orchestrator, 9 steps) |
+| How does the RAG pipeline work? | `rag/approach.py` (orchestrator, 11 steps) |
 | How does search work? | `rag/retriever.py` (hybrid search + ACL filter) |
 | How does query rewriting work? | `rag/query_rewriter.py` + `rag/prompts/query_rewrite.jinja2` |
+| How does rate limiting work? | `core/rate_limiter.py` (slowapi, JWT oid as bucket key) |
+| How does content safety filtering work? | `core/content_safety.py` (`check_text()`) + `api/chat.py` Gate 1 + `rag/approach.py` Gate 2 |
+| How does context budget trimming work? | `rag/context_budget.py` (`fit_to_budget()`) |
+| How does semantic caching work? | `rag/semantic_cache.py` (`SemanticCache` — lookup + store) |
 | How are documents parsed? | `ingestion/document_parser.py` (Doc Intelligence wrapper) |
 | How are chunks created? | `ingestion/chunker.py` (tiktoken-based splitting) |
 | How are embeddings generated? | `ingestion/embedder.py` (batched, with retry) |

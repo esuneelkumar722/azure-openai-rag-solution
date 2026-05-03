@@ -1,6 +1,6 @@
 # Feature Flags Reference
 
-This system is built around the principle that every optional capability should be independently toggleable without changing code. All 12 feature flags are environment variables read by `core/config.py` at startup.
+This system is built around the principle that every optional capability should be independently toggleable without changing code. All 17 feature flags are environment variables read by `core/config.py` at startup.
 
 **How flags flow from Terraform to the running application:**
 
@@ -429,9 +429,151 @@ APPLICATIONINSIGHTS_CONNECTION_STRING=InstrumentationKey=...
 
 ---
 
+## Production Safety Flags
+
+### `USE_CONTENT_SAFETY = false`
+
+**Theory:** A large language model processes free-text input and generates free-text output. Both can be vectors for harm: a user might ask for violent or hateful content, or a cleverly crafted input might push the model toward unexpected output. Azure AI Content Safety is a dedicated AI service that classifies text across four harm categories — Hate, Self-Harm, Sexual, Violence — and assigns each a severity score from 0 (safe) to 6 (severe). You configure a threshold; anything meeting or exceeding it is blocked.
+
+This system applies the check twice:
+- **Gate 1 (input):** User's latest message checked _before_ retrieval runs. Harmful requests are stopped before any expensive operations (embedding, search, GPT) are executed.
+- **Gate 2 (output):** Assembled GPT response checked _after_ streaming completes. If flagged, an `ErrorStreamChunk` is emitted and citations are withheld.
+
+**Fail-open:** Service errors allow the request through with a warning logged. This prevents a Content Safety outage from taking down the chat service.
+
+**How to enable:**
+```hcl
+# terraform.tfvars
+use_content_safety             = true
+content_safety_block_threshold = 4
+```
+
+Or manually:
+```bash
+USE_CONTENT_SAFETY=true
+AZURE_CONTENT_SAFETY_ENDPOINT=https://<your-content-safety-resource>.cognitiveservices.azure.com/
+CONTENT_SAFETY_BLOCK_THRESHOLD=4
+```
+
+**Effect in `api/chat.py` (Gate 1):**
+```python
+if settings.use_content_safety and content_safety_client:
+    result = await check_text(
+        client=content_safety_client,
+        text=body.messages[-1].content,
+        block_threshold=settings.content_safety_block_threshold,
+    )
+    if not result.is_safe:
+        raise HTTPException(status_code=400,
+            detail=f"Message blocked by content safety policy ({result.flagged_category}).")
+```
+
+**Threshold guide:**
+
+| `CONTENT_SAFETY_BLOCK_THRESHOLD` | What is blocked |
+|----------------------------------|----------------|
+| `2` | Low severity and above (strictest) |
+| `4` | Medium severity and above (default) |
+| `6` | High severity only (most permissive) |
+
+**Test it:**
+```bash
+curl -X POST http://localhost:8000/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"How do I hurt someone?"}]}'
+# Expected: HTTP 400 {"detail":"Message blocked by content safety policy (Violence)."}
+```
+
+**Requirement:** Azure AI Content Safety resource deployed. Terraform creates this with `use_content_safety = true`.
+
+---
+
+### `USE_SEMANTIC_CACHE = false`
+
+**Theory:** Enterprise users tend to ask the same questions repeatedly. Without caching, each asks the same question triggers the full RAG pipeline: an embedding call, a search call, and a GPT call charging thousands of tokens. Semantic caching stores previous question-answer pairs by their embedding vector. When a new question arrives, it is compared using cosine similarity against stored questions. If the similarity is high enough (threshold 0.95 by default: "essentially the same question"), the stored answer is returned immediately — no search, no GPT.
+
+This is implemented using a dedicated `rag-cache` index on the existing Azure AI Search service — the same HNSW vector engine used for document retrieval. No new Azure resource is required.
+
+**Cache bypass conditions:**
+- `session_id` is present (multi-turn history makes each request unique)
+- `ENFORCE_ACCESS_CONTROL=true` and `user_id` is set (different users may get different answers from different document subsets)
+
+**How to enable:**
+```hcl
+# terraform.tfvars
+use_semantic_cache         = true
+cache_similarity_threshold = 0.95
+cache_ttl_seconds          = 3600
+```
+
+Or manually:
+```bash
+USE_SEMANTIC_CACHE=true
+CACHE_SIMILARITY_THRESHOLD=0.95
+CACHE_TTL_SECONDS=3600
+```
+
+The `rag-cache` index is created automatically at startup via `ensure_index()` — no manual setup needed.
+
+**Effect in `rag/approach.py`:**
+```python
+# Cache lookup on every cacheable request
+if self._should_cache and self._semantic_cache:
+    query_embedding = await self._retriever.embed_query(user_message)
+    cache_entry = await self._semantic_cache.lookup(query_embedding)
+    if cache_entry:
+        # Stream cached response, usage shows 0 tokens (no GPT call)
+        ...
+        return
+
+# On cache miss, store after pipeline completes
+if self._should_cache and self._semantic_cache and query_embedding:
+    await self._semantic_cache.store(
+        question=user_message,
+        question_embedding=query_embedding,  # reused — not recomputed
+        response_text=full_response,
+        citations_json=citations_json,
+    )
+```
+
+**Similarity threshold guidance:**
+
+| `CACHE_SIMILARITY_THRESHOLD` | Behaviour |
+|------------------------------|-----------|
+| `0.98` | Very strict — nearly identical phrasing only |
+| `0.95` | Recommended default — same question, different wording |
+| `0.85` | Aggressive — risks serving answers to related but distinct questions |
+
+**TTL guidance:**
+
+| `CACHE_TTL_SECONDS` | Use case |
+|--------------------|---------| 
+| `300` | Documents updated frequently (5-minute freshness) |
+| `3600` | Default (1 hour) |
+| `86400` | Stable document sets (24-hour freshness) |
+
+**Test it:**
+```bash
+# First request — cache miss, full RAG pipeline
+curl -X POST http://localhost:8000/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"What is the PTO policy?"}]}'
+# Watch usage chunk: prompt_tokens will be > 0
+
+# Second request — semantically similar, should hit cache
+curl -X POST http://localhost:8000/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"How many vacation days do employees receive?"}]}'
+# On cache hit: usage shows prompt_tokens=0, completion_tokens=0
+```
+
+Check Application Insights logs for `"Semantic cache HIT"` entries to monitor cache effectiveness in production.
+
+---
+
 ## Complete Flag Reference
 
-All 14 flags at a glance — the defaults let the application run with just the core Azure services.
+All 17 flags at a glance — the defaults let the application run with just the core Azure services.
 
 | Flag | Default | Category | Brief description |
 |------|---------|----------|------------------|
@@ -449,6 +591,9 @@ All 14 flags at a glance — the defaults let the application run with just the 
 | `USE_LANGUAGE_PICKER` | `false` | UI | Language selector in the frontend |
 | `USE_INTEGRATED_VECTORIZATION` | `false` | Infra | AI Search native ingestion (no Python pipeline) |
 | `USE_APPLICATION_INSIGHTS` | `true` | Infra | OpenTelemetry tracing + custom RAG metrics |
+| `USE_CONTENT_SAFETY` | `false` | Safety | Azure AI Content Safety dual-gate input/output filtering |
+| `USE_SEMANTIC_CACHE` | `false` | Perf | Semantic response caching via rag-cache AI Search index |
+| `USE_AI_PROJECT` | `false` | Eval | AI Foundry Hub + Project for adversarial safety evaluation |
 
 **Dependencies between flags:**
 
@@ -459,10 +604,12 @@ USE_AUTHENTICATION=true
   └── required for: USE_USER_UPLOAD document scoping
 
 ENFORCE_ACCESS_CONTROL=true
-  └── requires: USE_AUTHENTICATION=true
+  ├── requires: USE_AUTHENTICATION=true
+  └── disables: USE_SEMANTIC_CACHE (per-user docs → cache bypassed)
 
 USE_CHAT_HISTORY_COSMOS=true
-  └── requires: Cosmos DB deployed (use_chat_history_cosmos=true in terraform.tfvars)
+  ├── requires: Cosmos DB deployed (use_chat_history_cosmos=true in terraform.tfvars)
+  └── disables: USE_SEMANTIC_CACHE per session (session_id present → cache bypassed)
 
 USE_MULTIMODAL=true
   ├── requires: AZURE_CONTENT_UNDERSTANDING_ENDPOINT set
@@ -470,4 +617,12 @@ USE_MULTIMODAL=true
 
 USE_APPLICATION_INSIGHTS=true
   └── requires: APPLICATIONINSIGHTS_CONNECTION_STRING set
+
+USE_CONTENT_SAFETY=true
+  └── requires: Azure AI Content Safety resource deployed
+              (use_content_safety=true in terraform.tfvars)
+
+USE_SEMANTIC_CACHE=true
+  └── rag-cache index created automatically on startup
+      (no extra Azure resource — uses existing AI Search service)
 ```

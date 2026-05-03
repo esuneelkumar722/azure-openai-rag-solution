@@ -85,6 +85,36 @@ variable "use_ai_project" {
   EOT
 }
 
+variable "use_semantic_cache" {
+  type        = bool
+  default     = false
+  description = "Enables semantic response caching via a dedicated rag-cache index on the AI Search service."
+}
+
+variable "cache_similarity_threshold" {
+  type        = number
+  default     = 0.95
+  description = "Cosine similarity threshold (0–1) for a cache hit. Higher = stricter matching."
+}
+
+variable "cache_ttl_seconds" {
+  type        = number
+  default     = 3600
+  description = "Seconds before a cached response is considered stale and re-generated."
+}
+
+variable "use_content_safety" {
+  type        = bool
+  default     = false
+  description = "Provisions Azure AI Content Safety and enables runtime input/output filtering."
+}
+
+variable "content_safety_block_threshold" {
+  type        = number
+  default     = 4
+  description = "Severity threshold for blocking content (0-6). 4 = block medium and above."
+}
+
 variable "use_integrated_vectorization" {
   type    = bool
   default = false

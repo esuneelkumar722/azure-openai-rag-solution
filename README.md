@@ -54,23 +54,35 @@ flowchart TB
         Upload --> DocIntel --> Chunker --> Embedder
     end
 
-    subgraph Index["Azure AI Search Index"]
+    subgraph Index["Azure AI Search"]
         BM25["BM25 Text Search"]
         Vector["HNSW Vector Search\ncosine similarity"]
         Semantic["Semantic Ranker\nMicrosoft cross-encoder"]
+        Cache["rag-cache Index\nSemantic Response Cache"]
     end
 
     subgraph Backend["FastAPI Backend (Azure Container Apps)"]
-        Auth["JWT Validation · Entra ID\nUserContext: user_id + groups"]
+        RateLimit["Rate Limiter\nJWT oid bucket · 20/min per user"]
+        Safety1["Content Safety Gate 1\nInput filtering · Azure AI Content Safety"]
+        Embed["Query Embedding\ntext-embedding-3-large"]
+        CacheLookup["Semantic Cache Lookup\ncosine similarity ≥ 0.95"]
         Rewrite["Query Rewriter\nJinja2 prompt · GPT-5.1"]
         Retriever["Hybrid Retriever\nOData ACL filter"]
+        Budget["Context Budget\ntiktoken · fit sources + history"]
         Generator["GPT-5.1 Streaming\ngrounded system prompt"]
+        Safety2["Content Safety Gate 2\nOutput filtering"]
+        CacheStore["Cache Store\nrag-cache index write"]
     end
 
     Embedder --> Index
-    User["User Question"] --> Auth --> Rewrite --> Retriever
-    Retriever --> BM25 & Vector --> Semantic --> Generator
+    User["User Question"] --> RateLimit --> Safety1 --> Embed
+    Embed --> CacheLookup
+    CacheLookup -->|"cache miss"| Rewrite --> Retriever
+    CacheLookup -->|"cache hit"| Browser
+    Retriever --> BM25 & Vector --> Semantic --> Budget --> Generator
+    Generator --> Safety2 --> CacheStore
     Generator -->|"NDJSON stream\nthoughts → delta → citations → usage"| Browser["Browser"]
+    Cache <-.->|"lookup / store"| CacheLookup & CacheStore
 ```
 
 ---
@@ -140,6 +152,12 @@ Open `http://localhost:5173` — the chat interface is ready.
 - Custom metrics: `rag.prompt_tokens`, `rag.completion_tokens`, `rag.chunks_retrieved`, `rag.estimated_cost_usd`
 - Per-response token count and USD cost estimate shown in UI
 
+**Production Hardening:**
+- Per-user rate limiting (20 req/min) using JWT `oid` claim as bucket key — users behind shared corporate NATs each get individual limits
+- Context window budget manager: measures prompt tokens before every GPT call and trims lowest-scored sources + oldest history turns to prevent 400 errors
+- Azure AI Content Safety dual-gate: Gate 1 blocks harmful input before retrieval runs; Gate 2 checks assembled GPT output after streaming completes
+- Semantic response cache backed by Azure AI Search: repeated or semantically similar questions served from the `rag-cache` index with no GPT call — HNSW cosine similarity matching with configurable TTL
+
 **Safety:**
 - CI safety gate: 21 adversarial scenarios on every push (ContentSafety + ProtectedMaterial + CodeVulnerability)
 - Pre-release adversarial audit: Azure AI Foundry AdversarialSimulator generates 50-100 AI-crafted attack prompts
@@ -161,7 +179,8 @@ Open `http://localhost:5173` — the chat interface is ready.
 | **What Azure services?** | [Azure Services Reference](docs/azure-services.md) — every service: SKU, cost, official docs |
 | **Ingestion deep dive** | [Ingestion Pipeline](docs/ingestion.md) — all 4 ingestion paths, 6 pipeline steps |
 | **Query deep dive** | [Retrieval Pipeline](docs/retrieval.md) — question to grounded answer, every step with code |
-| **Enabling features** | [Feature Flags](docs/features.md) — all 12 flags: theory, code, enable, verify |
+| **Enabling features** | [Feature Flags](docs/features.md) — all 17 flags: theory, code, enable, verify |
+| **Production hardening** | [Production Hardening](docs/production-hardening.md) — rate limiting, context budget, content safety, semantic cache |
 | **Auth, groups & ACL** | [Authentication](docs/authentication.md) — JWT, app registrations (step-by-step), OIDC, ACL |
 | **Deploying to Azure** | [Deployment Guide](docs/deployment.md) — Terraform, CI/CD, OIDC bootstrap, rollback |
 | **Evaluating quality** | [Evaluation](docs/evaluation.md) — groundedness, relevance, adversarial safety |
@@ -188,9 +207,11 @@ azure-openai-rag-solution/
 │   │   │   ├── health.py     GET /health
 │   │   │   └── config_endpoint.py  GET /config
 │   │   ├── core/
-│   │   │   ├── config.py     All settings + feature flags (Pydantic Settings)
-│   │   │   ├── azure_clients.py  Lifespan: creates Azure clients on startup
-│   │   │   └── authentication.py JWT validation + UserContext
+│   │   │   ├── config.py          All settings + feature flags (Pydantic Settings)
+│   │   │   ├── azure_clients.py   Lifespan: creates Azure clients on startup
+│   │   │   ├── authentication.py  JWT validation + UserContext
+│   │   │   ├── rate_limiter.py    Per-user rate limiting (slowapi + JWT oid)
+│   │   │   └── content_safety.py  Azure AI Content Safety check_text()
 │   │   ├── ingestion/
 │   │   │   ├── pipeline.py   Orchestrator — runs all 6 steps
 │   │   │   ├── document_parser.py  Azure Doc Intelligence wrapper
@@ -205,10 +226,12 @@ azure-openai-rag-solution/
 │   │   │   ├── models.py     DocumentPage, DocumentChunk dataclasses
 │   │   │   └── retry.py      Exponential backoff utility
 │   │   ├── rag/
-│   │   │   ├── approach.py   RAG orchestrator (9 steps)
-│   │   │   ├── retriever.py  Hybrid search + ACL filter
-│   │   │   ├── query_rewriter.py  Multi-turn query rewriting
-│   │   │   └── prompts/      Jinja2 templates
+│   │   │   ├── approach.py       RAG orchestrator (11 steps)
+│   │   │   ├── retriever.py      Hybrid search + ACL filter
+│   │   │   ├── query_rewriter.py Multi-turn query rewriting
+│   │   │   ├── context_budget.py Token budget manager (tiktoken)
+│   │   │   ├── semantic_cache.py Semantic response cache (AI Search)
+│   │   │   └── prompts/          Jinja2 templates
 │   │   │       ├── system.jinja2        Grounding prompt
 │   │   │       └── query_rewrite.jinja2 Rewriting prompt
 │   │   ├── chat_history/
@@ -238,6 +261,7 @@ azure-openai-rag-solution/
 │   │   ├── ingestion_job/    Container Apps Job + Event Grid + Queue
 │   │   ├── monitoring/       Log Analytics + App Insights
 │   │   ├── cosmos/           Cosmos DB (optional)
+│   │   ├── content_safety/   Azure AI Content Safety (optional)
 │   │   └── ai_foundry/       AI Foundry Hub + Project (optional)
 │   ├── main.tf               Root module — calls all modules + RBAC
 │   ├── variables.tf          Input variables

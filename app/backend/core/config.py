@@ -68,6 +68,34 @@ class Settings(BaseSettings):
     azure_server_app_id: str = ""
     azure_tenant_id: str = ""
 
+    # ----- Semantic Cache -----
+    # Cosine similarity threshold (0–1). 0.95 means "essentially the same question".
+    # Lower values increase hit rate but risk returning mismatched answers.
+    cache_similarity_threshold: float = 0.95
+    # Cached responses older than this are treated as misses and re-generated.
+    cache_ttl_seconds: int = 3600
+    use_semantic_cache: bool = False
+
+    # ----- Azure Content Safety -----
+    # Endpoint from `terraform output content_safety_endpoint` (env: AZURE_CONTENT_SAFETY_ENDPOINT).
+    azure_content_safety_endpoint: str = ""
+    # Severity threshold for blocking: 0=safe 2=low 4=medium 6=high. Default blocks medium+.
+    content_safety_block_threshold: int = 4
+    use_content_safety: bool = False
+
+    # ----- Context Window -----
+    # gpt-5.1 supports 128K tokens. We reserve 4K for the model's reply, leaving
+    # 124K for the combined system prompt + sources + history + current message.
+    # Adjust CHAT_CONTEXT_LIMIT if you switch to a model with a different window.
+    chat_context_limit: int = 128_000
+    chat_completion_reserve: int = 4_000
+
+    # ----- Rate Limiting -----
+    # slowapi format: "<count>/<period>" — e.g. "20/minute", "100/hour".
+    # Override per-environment without a code change via RATE_LIMIT_CHAT / RATE_LIMIT_UPLOAD.
+    rate_limit_chat: str = "20/minute"
+    rate_limit_upload: str = "5/minute"
+
     # ----- Feature Flags -----
     use_vectors: bool = True
     use_semantic_ranker: bool = True

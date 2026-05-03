@@ -353,6 +353,37 @@ Azure AI Vision (Computer Vision v3.x) is retiring in September 2026. Azure Cont
 
 ---
 
+### Azure AI Content Safety (USE_CONTENT_SAFETY)
+
+**What it does in this project:**
+- Screens every user message (Gate 1) and every assembled GPT response (Gate 2) across four harm categories: Hate, Self-Harm, Sexual, and Violence
+- Returns a severity score (0–6) per category; requests are blocked if any category meets or exceeds `CONTENT_SAFETY_BLOCK_THRESHOLD` (default: 4)
+- Used by `core/content_safety.py` via the async `ContentSafetyClient` from the `azure-ai-contentsafety` SDK
+- Client is initialised in `core/azure_clients.py` lifespan and stored as `app.state.content_safety_client`
+
+**SKU deployed:** `S0` (Standard)
+
+**Why the async client:** The async `azure.ai.contentsafety.aio.ContentSafetyClient` is used so the safety check does not block the event loop. Blocking the event loop during a network call would stall all other in-flight requests on the same uvicorn worker.
+
+**Fail-open behaviour:** If the Content Safety API is unreachable (outage, network error), the request is allowed through with a warning logged. This prevents a Content Safety outage from taking down the chat service. To change to fail-closed, set `return ContentSafetyResult(is_safe=False)` in the exception handlers in `core/content_safety.py`.
+
+**Terraform module:** `infra/modules/content_safety/`
+
+**Managed identity access:** The Container App's managed identity is granted the `Cognitive Services User` role on the Content Safety resource via `azurerm_role_assignment` in `infra/main.tf`. No API key is used.
+
+**Cost:**
+- S0: $1 per 1,000 text records analysed
+- Each Gate 1 + Gate 2 check counts as 2 records per chat request
+- At 1,000 chat requests/month: ~$2/month
+
+**Official docs:**
+- [Azure AI Content Safety overview](https://learn.microsoft.com/azure/ai-services/content-safety/overview)
+- [Text moderation](https://learn.microsoft.com/azure/ai-services/content-safety/quickstart-text)
+- [Harm categories](https://learn.microsoft.com/azure/ai-services/content-safety/concepts/harm-categories)
+- [Severity levels](https://learn.microsoft.com/azure/ai-services/content-safety/concepts/harm-categories#severity-levels)
+
+---
+
 ### Azure Speech Service (USE_SPEECH_OUTPUT)
 
 **What it does in this project:**
@@ -429,8 +460,8 @@ Azure OpenAI ──────────────────────�
   (gpt-5.1 + text-embedding-3-large)                              │
                                                                    ▼
 Azure Document Intelligence                         Azure AI Search
-  (prebuilt-layout)          ──→  ingestion  ──→   (hybrid + semantic)
-                                  pipeline                │
+  (prebuilt-layout)          ──→  ingestion  ──→   (documents index)
+                                  pipeline          (rag-cache index*)
 Azure Blob Storage ─────────────────────────────────────┤
   (documents + document-images)                          │
                                                          ▼
@@ -442,13 +473,22 @@ Container Apps Job                                        │
                                                           ▼
                                FastAPI ←───────── /chat/stream
                                (Container Apps)       RAG pipeline
+                                    │
+                          ┌─────────┼────────────┐
+                          ▼         ▼             ▼
+                   Rate Limiter  Content      Semantic Cache
+                   (slowapi)     Safety*      (rag-cache*)
+                                 (Gate 1 +
+                                  Gate 2)
 
-Optional:
-  Cosmos DB         → conversation history
-  Table Storage     → ingestion status + feedback (part of Storage Account)
-  Content Understanding → figure descriptions
-  Speech Service    → text-to-speech
-  AI Foundry        → adversarial safety evaluation
+Optional services (marked *):
+  Azure AI Content Safety  → dual-gate input/output filtering
+  rag-cache index          → semantic response cache (same AI Search, no extra cost)
+  Cosmos DB                → conversation history
+  Table Storage            → ingestion status + feedback (part of Storage Account)
+  Content Understanding    → figure descriptions
+  Speech Service           → text-to-speech
+  AI Foundry               → adversarial safety evaluation
 ```
 
 ---
@@ -473,7 +513,11 @@ Optional:
 | Additional Service | Additional Cost |
 |-------------------|----------------|
 | Cosmos DB (serverless) | ~$1-5 |
+| Azure AI Content Safety (S0) | ~$2 per 1,000 chat requests |
 | AI Foundry (evaluations) | ~$2-5 per full audit |
 | Speech Service | ~$0 (500K chars free) |
+| Semantic cache (rag-cache index) | $0 — uses existing AI Search service |
 
 **Cost-saving tip:** Destroy resources between sessions (`terraform destroy` takes 5 minutes, `terraform apply` takes 15 minutes). The Azure AI Search Standard tier ($245/month = ~$0.34/hour) is the dominant cost. Running it for 8 hours of active development = ~$2.72.
+
+**Content Safety cost note:** Content Safety charges per text record analysed. Each chat request triggers up to 2 checks (Gate 1 input + Gate 2 output). At low volume (< 500 requests/month) the cost is under $1. The free tier for Content Safety provides 5,000 text records per month on F0 — sufficient for development and testing. Switch to S0 for production.

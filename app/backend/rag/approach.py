@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from collections.abc import AsyncGenerator
@@ -21,11 +22,14 @@ from models.chat import (
 from models.search import SearchResult
 from openai import AsyncAzureOpenAI
 from opentelemetry import metrics, trace
+from rag.context_budget import fit_to_budget
 from rag.query_rewriter import QueryRewriter
 from rag.retriever import Retriever
 
 if TYPE_CHECKING:
+    from azure.ai.contentsafety.aio import ContentSafetyClient
     from chat_history.cosmos import CosmosConversationStore
+    from rag.semantic_cache import SemanticCache
 
 logger = logging.getLogger(__name__)
 _tracer = trace.get_tracer(__name__)
@@ -119,6 +123,8 @@ class RAGApproach:
         user_groups: list[str] | None = None,
         session_id: str | None = None,
         conversation_store: "CosmosConversationStore | None" = None,
+        content_safety_client: "ContentSafetyClient | None" = None,
+        semantic_cache: "SemanticCache | None" = None,
     ) -> None:
         self._retriever = Retriever(search_client, openai_client, settings)
         self._query_rewriter = QueryRewriter(openai_client, settings)
@@ -128,6 +134,18 @@ class RAGApproach:
         self._user_groups = user_groups or []
         self._session_id = session_id
         self._conversation_store = conversation_store
+        self._content_safety_client = content_safety_client
+        self._semantic_cache = semantic_cache
+
+        # Cache is only used for stateless, non-ACL requests.
+        # Session-based requests include unique conversation history;
+        # ACL-enforced users see different document sets → different answers.
+        self._should_cache = (
+            settings.use_semantic_cache
+            and semantic_cache is not None
+            and session_id is None
+            and not (settings.enforce_access_control and user_id)
+        )
         self._jinja_env = Environment(
             loader=FileSystemLoader(str(_PROMPTS_DIR)),
             autoescape=select_autoescape(),
@@ -143,8 +161,10 @@ class RAGApproach:
             span.set_attribute("rag.has_session", str(bool(self._session_id)))
         try:
             # --- Step 1: Load conversation history from Cosmos DB ---
-            # If session_id is provided and Cosmos is enabled, prepend stored turns
-            # so GPT has full conversation context even across page refreshes.
+            # Keep history and current request messages separate so the context
+            # budget manager can trim them independently (history dropped before
+            # current message; oldest history dropped before newest).
+            history_messages: list[Message] = []
             if (
                 self._session_id
                 and self._conversation_store is not None
@@ -152,19 +172,20 @@ class RAGApproach:
             ):
                 stored = await self._conversation_store.get_history(self._session_id)
                 if stored:
-                    # Prepend stored history before the current messages
-                    messages = stored + list(messages)
+                    history_messages = stored
                     logger.info(
                         "Loaded %d stored messages for session %s",
                         len(stored),
                         self._session_id,
                     )
 
+            current_messages = list(messages)
+            user_message = current_messages[-1].content
+
             # --- Step 1b: Conversational shortcut for greetings / meta-questions ---
             # When the user says "Hi", "Hello", or asks what the app does, skip the
             # full retrieval pipeline and respond warmly without showing citations or
             # token usage — these are not document queries.
-            user_message = messages[-1].content
             if _is_conversational(user_message):
                 welcome_prompt = self._jinja_env.get_template("welcome.jinja2").render()
                 stream = await self._openai.chat.completions.create(
@@ -188,27 +209,41 @@ class RAGApproach:
                     )
                 return
 
+            # --- Step 2: Semantic cache lookup ---
+            # Embed the user message once here. The same embedding is reused
+            # for the cache store at the end, avoiding a second API call.
+            query_embedding: list[float] | None = None
+            if self._should_cache:
+                query_embedding = await self._retriever.embed_query(user_message)
+                cached = await self._semantic_cache.lookup(query_embedding)  # type: ignore[union-attr]
+                if cached:
+                    cached_citations = [Citation(**c) for c in json.loads(cached.citations_json)]
+                    yield DeltaStreamChunk(content=cached.response_text).model_dump_json() + "\n"
+                    yield CitationsStreamChunk(citations=cached_citations).model_dump_json() + "\n"
+                    return
+
             thoughts: list[ThoughtStep] = []
 
-            # --- Step 2: Query rewriting ---
+            # --- Step 3: Query rewriting ---
             use_rewriting = (
                 overrides.use_query_rewriting
                 if overrides.use_query_rewriting is not None
                 else self._settings.use_query_rewriting
             )
-            if use_rewriting and len(messages) > 1:
-                query = await self._query_rewriter.rewrite(messages)
+            all_messages = history_messages + current_messages
+            if use_rewriting and len(all_messages) > 1:
+                query = await self._query_rewriter.rewrite(all_messages)
                 thoughts.append(ThoughtStep(title="Rewritten search query", description=query))
             else:
-                query = messages[-1].content
+                query = user_message
 
             thoughts.append(
-                ThoughtStep(title="Original user question", description=messages[-1].content)
+                ThoughtStep(title="Original user question", description=user_message)
             )
 
             yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
 
-            # --- Step 3: Retrieve ---
+            # --- Step 4: Retrieve ---
             # user_groups enables group-based ACL: a user sees documents tagged
             # with any group they belong to, plus their own uploads and shared docs.
             search_results: list[SearchResult] = await self._retriever.search(
@@ -222,16 +257,45 @@ class RAGApproach:
                     description=f"{len(search_results)} chunks retrieved from Azure AI Search",
                 )
             ]
-            yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
 
-            # --- Step 4: Build grounded system prompt ---
-            system_prompt = self._jinja_env.get_template("system.jinja2").render(
-                sources=search_results
+            # --- Step 5: Apply context budget ---
+            # Render the base prompt (no sources) to measure its fixed token cost, then
+            # let fit_to_budget decide which sources and history turns actually fit.
+            system_base = self._jinja_env.get_template("system.jinja2").render(sources=[])
+            budget = fit_to_budget(
+                system_base=system_base,
+                history=history_messages,
+                current_messages=current_messages,
+                sources=search_results,
+                context_limit=self._settings.chat_context_limit,
+                completion_reserve=self._settings.chat_completion_reserve,
             )
 
-            # --- Step 5: Stream GPT response ---
+            if budget.was_trimmed:
+                trim_parts: list[str] = []
+                if budget.sources_dropped:
+                    trim_parts.append(f"{budget.sources_dropped} low-relevance source(s) removed")
+                if budget.history_turns_dropped:
+                    trim_parts.append(f"{budget.history_turns_dropped} oldest turn(s) removed from history")
+                thoughts_with_sources.append(
+                    ThoughtStep(
+                        title="Context budget applied",
+                        description=f"Trimmed to fit {self._settings.chat_context_limit:,}-token limit: {', '.join(trim_parts)}",
+                    )
+                )
+
+            yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
+
+            # --- Step 6: Build grounded system prompt and stream GPT response ---
+            system_prompt = self._jinja_env.get_template("system.jinja2").render(
+                sources=budget.sources
+            )
+
             openai_messages = [{"role": "system", "content": system_prompt}]
-            openai_messages += [{"role": m.role, "content": m.content} for m in messages]
+            openai_messages += [
+                {"role": m.role, "content": m.content}
+                for m in budget.history + current_messages
+            ]
 
             stream = await self._openai.chat.completions.create(
                 model=self._settings.azure_openai_chat_deployment,
@@ -259,7 +323,24 @@ class RAGApproach:
                     completion_tokens = chunk.usage.completion_tokens
                     total_tokens = chunk.usage.total_tokens
 
-            # --- Step 6: Emit citations with relevance scores ---
+            # --- Step 7: Output safety check ---
+            # Checked after the LLM finishes so we have the full response text.
+            # If flagged, we emit an error chunk and stop — citations and usage
+            # are not emitted so the frontend treats the response as failed.
+            if self._settings.use_content_safety and self._content_safety_client and full_response:
+                from core.content_safety import check_text
+                safety = await check_text(
+                    client=self._content_safety_client,
+                    text=full_response,
+                    block_threshold=self._settings.content_safety_block_threshold,
+                )
+                if not safety.is_safe:
+                    yield ErrorStreamChunk(
+                        message="Response blocked by content safety policy. Please rephrase your question."
+                    ).model_dump_json() + "\n"
+                    return
+
+            # --- Step 8: Emit citations with relevance scores ---
             # The semantic reranker returns scores in 0–4 range. We normalise to 0–100%
             # so users can see at a glance which sources were most directly relevant.
             # If no reranker score exists (text-only search), relevance_pct = 0.
@@ -282,7 +363,18 @@ class RAGApproach:
             ]
             yield CitationsStreamChunk(citations=citations).model_dump_json() + "\n"
 
-            # --- Step 7: Calculate cost and emit usage chunk ---
+            # --- Step 8b: Store in semantic cache ---
+            # Runs after citations are built so we can serialise them.
+            # Only stored when the response passed the output safety check above.
+            if self._should_cache and query_embedding is not None and full_response:
+                await self._semantic_cache.store(  # type: ignore[union-attr]
+                    question=user_message,
+                    question_embedding=query_embedding,
+                    response_text=full_response,
+                    citations_json=json.dumps([c.model_dump() for c in citations]),
+                )
+
+            # --- Step 9: Calculate cost and emit usage chunk ---
             estimated_cost = (
                 (prompt_tokens / 1_000_000) * _PROMPT_TOKEN_COST_PER_M
                 + (completion_tokens / 1_000_000) * _COMPLETION_TOKEN_COST_PER_M
@@ -297,7 +389,7 @@ class RAGApproach:
             )
             yield usage_chunk.model_dump_json() + "\n"
 
-            # --- Step 8: Emit App Insights custom metrics ---
+            # --- Step 10: Emit App Insights custom metrics ---
             attrs = {"model": self._settings.azure_openai_chat_deployment}
             _metric_prompt_tokens.add(prompt_tokens, attrs)
             _metric_completion_tokens.add(completion_tokens, attrs)
@@ -323,7 +415,7 @@ class RAGApproach:
                 prompt_tokens, completion_tokens, estimated_cost, len(search_results),
             )
 
-            # --- Step 9: Save turn to Cosmos DB ---
+            # --- Step 11: Save turn to Cosmos DB ---
             if (
                 self._session_id
                 and self._conversation_store is not None
@@ -332,7 +424,7 @@ class RAGApproach:
             ):
                 await self._conversation_store.save_turn(
                     session_id=self._session_id,
-                    user_message=messages[-1].content,
+                    user_message=user_message,
                     assistant_message=full_response,
                 )
                 logger.debug("Saved turn to Cosmos DB session %s", self._session_id)

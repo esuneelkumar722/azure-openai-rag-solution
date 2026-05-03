@@ -2,6 +2,8 @@
 
 This page explains how a user's question becomes a grounded, streamed answer — every step from the HTTP request arriving at the API to the final citation being sent to the browser.
 
+The pipeline has 11 steps. Four production-hardening layers wrap the core RAG logic: rate limiting, semantic cache lookup, context budget management, and content safety filtering.
+
 ---
 
 ## The Complete Flow
@@ -21,51 +23,112 @@ User types: "What dental coverage is included in the health plans?"
                     }
                               │
                               ▼
-              ┌───────────────────────────────┐
-              │  api/chat.py                  │
-              │  JWT validation               │
-              │  Creates RAGApproach()        │
-              │  Returns StreamingResponse    │
-              └───────────────┬───────────────┘
-                              │
-                              ▼
-              ┌───────────────────────────────┐
-              │  rag/approach.py — 9 steps    │
-              └───────────────────────────────┘
-                              │
-              ┌───────────────┼────────────────────────────┐
-              ▼               ▼                            ▼
-    Load history       Rewrite query               Retrieve sources
-    (Cosmos DB)        (rag/query_rewriter.py)     (rag/retriever.py)
-                              │                            │
-                              │                            ▼
-                              │                   Azure AI Search
-                              │                   (hybrid + semantic)
-                              │                            │
-                              └────────────────────────────┘
-                                                           │
-                              ┌────────────────────────────┘
-                              ▼
-              ┌───────────────────────────────┐
-              │  Build grounded system prompt │
-              │  (rag/prompts/system.jinja2)  │
-              └───────────────┬───────────────┘
-                              │
-                              ▼
-              ┌───────────────────────────────┐
-              │  Azure OpenAI GPT-5.1         │
-              │  streaming=True               │
-              │  stream_options include_usage │
-              └───────────────┬───────────────┘
-                              │
+              ┌───────────────────────────────────────┐
+              │  api/chat.py — pre-pipeline guards     │
+              │  [A] Rate Limiter (slowapi · 20/min)   │
+              │  [B] JWT Validation (Entra ID)         │
+              │  [C] Content Safety Gate 1 (input)     │
+              └───────────────────┬───────────────────┘
+                                  │  (all guards pass)
+                                  ▼
+              ┌───────────────────────────────────────┐
+              │  rag/approach.py — 11 steps            │
+              └───────────────────────────────────────┘
+                                  │
+         Step 1                   │
+         ───────                  ▼
+    Load history           Load conversation history
+    (Cosmos DB             from Cosmos DB if session_id
+     or client-sent)       + USE_CHAT_HISTORY_COSMOS=true
+                                  │
+         Step 2                   ▼
+         ───────       Embed question (text-embedding-3-large)
+                                  │
+                       Semantic cache lookup (rag-cache index)
+                       cosine similarity ≥ threshold AND within TTL?
+                              │           │
+                          HIT │           │ MISS
+                              ▼           ▼
+                        return        Step 3: Query rewriting
+                        cached        (rag/query_rewriter.py)
+                        response           │
+                                      Step 4: Hybrid retrieval
+                                      (rag/retriever.py)
+                                      BM25 + HNSW + semantic ranker
+                                           │
+                                      Step 5: Context budget
+                                      (rag/context_budget.py)
+                                      tiktoken: fit sources + history
+                                           │
+                                      Step 6: Build system prompt
+                                      (rag/prompts/system.jinja2)
+                                      → Stream GPT-5.1
+                                           │
               NDJSON stream yields:
-              1. {"type":"thoughts",...}
-              2. {"type":"delta","content":"Northwind"}
-              3. {"type":"delta","content":" Health"}
-              ...
-              N. {"type":"citations",[...]}
-              N+1. {"type":"usage",...}
+              {"type":"thoughts",...}
+              {"type":"delta","content":"Northwind"}
+              {"type":"delta","content":" Health"}  ...
+                                           │
+                                      Step 7: Content Safety Gate 2
+                                      (output check — after streaming)
+                                           │
+                                      Step 8: Emit citations
+                                      Step 8b: Store in rag-cache
+                                           │
+                                      Step 9:  Token usage + cost
+                                      Step 10: OTel metrics
+                                      Step 11: Cosmos DB save
+                                           │
+                                           ▼
+                                      {"type":"citations",...}
+                                      {"type":"usage",...}
 ```
+
+---
+
+## Pre-Pipeline Guards (`api/chat.py`)
+
+Before `RAGApproach` is ever created, three checks run in order. If any of them fail, the request never reaches the pipeline.
+
+### Guard A: Rate Limiting (`core/rate_limiter.py`)
+
+The `@limiter.limit(CHAT_RATE_LIMIT)` decorator on the endpoint checks the request against the per-user counter. The key is the JWT `oid` claim (stable Entra ID user ID), falling back to client IP for unauthenticated requests:
+
+```python
+# api/chat.py
+@router.post("/chat/stream")
+@limiter.limit(CHAT_RATE_LIMIT)   # "20/minute" by default
+async def chat_stream(request: Request, body: ChatRequest, ...):
+    ...
+```
+
+On limit exceeded: HTTP 429 with `Retry-After: 60` header — the counter resets after one minute.
+
+### Guard B: JWT Validation (`core/authentication.py`)
+
+See **Step 1** below — this is the same token validation used in all endpoints.
+
+### Guard C: Content Safety Gate 1 — Input Check (`core/content_safety.py`)
+
+When `USE_CONTENT_SAFETY=true`, the user's latest message is checked against all four harm categories before any expensive operations run:
+
+```python
+# api/chat.py
+if settings.use_content_safety and content_safety_client:
+    from core.content_safety import check_text
+    result = await check_text(
+        client=content_safety_client,
+        text=body.messages[-1].content,
+        block_threshold=settings.content_safety_block_threshold,
+    )
+    if not result.is_safe:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Message blocked by content safety policy ({result.flagged_category}).",
+        )
+```
+
+On flag: HTTP 400 with a description of the flagged category — no embedding, no search, no GPT call is made.
 
 ---
 
@@ -93,21 +156,48 @@ The resulting `UserContext` carries through the entire pipeline and is used in S
 
 ---
 
-## Step 2: History Loading (Optional — `chat_history/cosmos.py`)
+## Step 1: History Loading (Optional — `chat_history/cosmos.py`)
 
-If `USE_CHAT_HISTORY_COSMOS=true` and a `session_id` was provided in the request, the conversation history for that session is loaded from Cosmos DB and prepended to the messages list.
+If `USE_CHAT_HISTORY_COSMOS=true` and a `session_id` was provided in the request, the conversation history for that session is loaded from Cosmos DB and split into `history_messages` (prior turns) and `current_messages` (this request). This separation matters for the context budget step later.
 
 ```python
 # rag/approach.py
 if self._session_id and self._conversation_store and self._settings.use_chat_history_cosmos:
     stored = await self._conversation_store.get_history(self._session_id)
-    if stored:
-        messages = stored + list(messages)  # history + current turn
+    history_messages = stored       # prior turns — may be trimmed by budget
+    current_messages = list(messages)  # current request — never trimmed
 ```
 
 **Why this matters:** Without history loading, the query rewriter in the next step has no context to rewrite the follow-up question. With it, the full conversation is available even if the user refreshes the page or starts a new browser session.
 
-When `USE_CHAT_HISTORY_COSMOS=false`: the client sends the full conversation history in every request (the `messages` array). The system still supports multi-turn — the client just manages the history instead of the server.
+When `USE_CHAT_HISTORY_COSMOS=false`: the client sends the full conversation history in every request. The system still supports multi-turn — the client just manages the history instead of the server.
+
+---
+
+## Step 2: Semantic Cache Lookup (Optional — `rag/semantic_cache.py`)
+
+When `USE_SEMANTIC_CACHE=true` and the request is cacheable (no `session_id`, no per-user ACL), the question is embedded and a vector similarity search runs against the `rag-cache` index:
+
+```python
+# rag/approach.py
+if self._should_cache and self._semantic_cache:
+    # Embed the question — this same vector is reused for retrieval on a miss
+    query_embedding = await self._retriever.embed_query(user_message)
+
+    cache_entry = await self._semantic_cache.lookup(query_embedding)
+    if cache_entry:
+        # Cache hit: stream cached response directly, skip RAG pipeline entirely
+        for token in cache_entry.response_text:
+            yield DeltaStreamChunk(content=token).model_dump_json() + "\n"
+        # ... emit cached citations and usage (0 tokens)
+        return
+```
+
+On a **cache hit**, the response is served immediately with `prompt_tokens=0` and `completion_tokens=0` — no search, no GPT call. On a **cache miss**, `query_embedding` is preserved and reused in Step 4b (retrieval) so it is only computed once.
+
+The cache is bypassed automatically when:
+- A `session_id` is present (multi-turn conversations are unique per history)
+- `ENFORCE_ACCESS_CONTROL=true` and the user has a non-empty `user_id`
 
 ---
 
@@ -237,7 +327,43 @@ results.append(SearchResult(
 
 ---
 
-## Step 5: Building the Grounded System Prompt
+## Step 5: Context Budget Fitting (`rag/context_budget.py`)
+
+Before building the system prompt, the token budget manager measures every piece of content and trims as needed to prevent the request from exceeding the model's context limit.
+
+```python
+# rag/approach.py
+from rag.context_budget import fit_to_budget
+
+system_base = jinja_env.get_template("system.jinja2").render(sources=[])
+budget_result = fit_to_budget(
+    system_base=system_base,
+    history=history_messages,          # Cosmos DB turns (may be trimmed)
+    current_messages=current_messages, # current request (never trimmed)
+    sources=search_results,            # from Step 4 (lowest-scored dropped first)
+    context_limit=settings.chat_context_limit,         # e.g. 128_000
+    completion_reserve=settings.chat_completion_reserve, # e.g. 4_000
+)
+# budget_result.sources may be a subset of search_results
+# budget_result.history may be a subset of history_messages
+```
+
+The budget formula:
+
+```
+Available = context_limit - completion_reserve - 2  (reply prime tokens)
+Fixed     = system_base tokens + current message tokens  (never removed)
+Remaining = Available - Fixed
+
+Fit sources: sorted by reranker_score desc, add until no space
+Fit history: newest-to-oldest, add until no space → oldest turns dropped
+```
+
+When trimming occurs, a warning is logged. Normal users with short conversations will never trigger this. It activates only at the edges: very long conversations or unusually dense retrieved content.
+
+---
+
+## Step 6: Building the Grounded System Prompt
 
 The system prompt is assembled using a Jinja2 template (`rag/prompts/system.jinja2`):
 
@@ -264,7 +390,7 @@ The retrieved chunks are rendered into this template as the `sources` variable. 
 
 ---
 
-## Step 6: Streaming GPT Response
+## Step 7: Streaming GPT Response
 
 ```python
 # rag/approach.py
@@ -301,7 +427,32 @@ The browser receives each `delta` line immediately and appends it to the display
 
 ---
 
-## Step 7: Emitting Citations with Relevance Scores
+## Step 7b: Content Safety Gate 2 — Output Check (`core/content_safety.py`)
+
+After GPT finishes streaming and `full_response` is assembled, the output is screened if `USE_CONTENT_SAFETY=true`:
+
+```python
+# rag/approach.py — after the streaming loop
+if self._content_safety_client and self._settings.use_content_safety:
+    safety_result = await check_text(
+        client=self._content_safety_client,
+        text=full_response,
+        block_threshold=self._settings.content_safety_block_threshold,
+    )
+    if not safety_result.is_safe:
+        yield ErrorStreamChunk(
+            error=f"Response blocked by content safety policy ({safety_result.flagged_category})."
+        ).model_dump_json() + "\n"
+        return  # skip citations — they would reference a blocked response
+```
+
+Because the response has already been streamed token-by-token to the browser, it cannot be taken back. Instead, a final `ErrorStreamChunk` is emitted. The frontend reads this event and displays an error state, replacing the streamed partial content.
+
+On a flag, citations and cache storage are skipped — only the error event is sent.
+
+---
+
+## Step 8: Emitting Citations with Relevance Scores
 
 After GPT finishes streaming, citations are emitted:
 
@@ -332,7 +483,29 @@ The frontend shows these as colour-coded badges on each citation:
 
 ---
 
-## Step 8: Token Usage and Cost Reporting
+## Step 8b: Semantic Cache Store (Optional)
+
+After citations are emitted, if `_should_cache` is true and the output passed Gate 2, the Q&A pair is written to the `rag-cache` index:
+
+```python
+# rag/approach.py
+if self._should_cache and self._semantic_cache and query_embedding:
+    citations_json = json.dumps([c.model_dump() for c in citations])
+    await self._semantic_cache.store(
+        question=user_message,
+        question_embedding=query_embedding,   # reused from Step 2 — not recomputed
+        response_text=full_response,
+        citations_json=citations_json,
+    )
+```
+
+The `query_embedding` was computed once in Step 2 and passed through the pipeline. Future requests with semantically similar questions (cosine similarity ≥ threshold) will get this cached response instantly.
+
+Store failures are silently swallowed — a cache write failure must not affect the response already delivered.
+
+---
+
+## Step 9: Token Usage and Cost Reporting
 
 ```python
 # rag/approach.py
@@ -355,7 +528,7 @@ The frontend displays this as a small bar under each response:
 
 ---
 
-## Step 9: OTel Metrics + Cosmos Save
+## Steps 10 and 11: OTel Metrics + Cosmos Save
 
 After the response is complete, two things happen:
 

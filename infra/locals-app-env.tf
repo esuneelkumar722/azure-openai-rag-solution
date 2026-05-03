@@ -24,8 +24,13 @@ locals {
 
     # Azure Speech (only meaningful when use_speech_input or use_speech_output = true).
     # try() returns "" when the module has count=0 and the output doesn't exist.
-    AZURE_SPEECH_REGION   = try(module.speech[0].region, var.location)
+    AZURE_SPEECH_REGION      = try(module.speech[0].region, var.location)
     AZURE_SPEECH_RESOURCE_ID = try(module.speech[0].account_id, "")
+
+    # Azure AI Content Safety (only meaningful when use_content_safety = true)
+    # try() returns "" when the module has count=0 and the output doesn't exist.
+    AZURE_CONTENT_SAFETY_ENDPOINT    = try(module.content_safety[0].endpoint, "")
+    CONTENT_SAFETY_BLOCK_THRESHOLD   = tostring(var.content_safety_block_threshold)
 
     # Azure Application Insights
     APPLICATIONINSIGHTS_CONNECTION_STRING = module.monitoring.app_insights_connection_string
@@ -56,5 +61,9 @@ locals {
     USE_APPLICATION_INSIGHTS      = tostring(var.use_application_insights)
     USE_LANGUAGE_PICKER              = tostring(var.use_language_picker)
     USE_INTEGRATED_VECTORIZATION     = tostring(var.use_integrated_vectorization)
+    USE_CONTENT_SAFETY               = tostring(var.use_content_safety)
+    USE_SEMANTIC_CACHE               = tostring(var.use_semantic_cache)
+    CACHE_SIMILARITY_THRESHOLD       = tostring(var.cache_similarity_threshold)
+    CACHE_TTL_SECONDS                = tostring(var.cache_ttl_seconds)
   }
 }

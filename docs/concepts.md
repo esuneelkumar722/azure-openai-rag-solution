@@ -248,4 +248,151 @@ This approach means:
 
 Feature flags are defined in `core/config.py` using Pydantic Settings. Changing a flag in `terraform.tfvars` automatically updates the Container App's environment variables via `infra/locals-app-env.tf`.
 
-→ See [Feature Flags Reference](features.md) for all 11 flags with detailed explanations.
+→ See [Feature Flags Reference](features.md) for all 17 flags with detailed explanations.
+
+---
+
+## What is Rate Limiting?
+
+A web API endpoint with no rate limit is an open invitation for abuse. A script can send thousands of requests per minute, exhausting your Azure OpenAI token quota (TPM limit) and generating a large bill — even accidentally, if a client has a bug that sends requests in a loop.
+
+**Rate limiting** restricts how many requests a single user or IP address can make within a given time window. If they exceed the limit, subsequent requests get an HTTP 429 response until the window resets.
+
+```
+Without rate limiting:
+  User A: 1,000 requests/minute → exhausts 10K TPM quota → other users get errors
+
+With rate limiting (20/minute per user):
+  User A: request 1-20 → served normally
+  User A: request 21  → HTTP 429 "Too many requests. Please slow down."
+  User A: (waits 60s) → limit resets, requests flow again
+```
+
+**The enterprise identity problem:** A naive rate limiter uses IP addresses. But in enterprise environments, dozens of users share one outbound IP through a corporate NAT or proxy. IP-based limiting would apply a shared bucket to an entire department.
+
+This system uses the **Entra ID `oid` claim** (object ID) from the JWT token as the rate limit key instead. Every authenticated user has their own bucket — the team's network configuration does not matter. For unauthenticated requests, it falls back to the client IP.
+
+```
+Corporate network (shared IP: 192.168.1.1):
+  Alice (oid: "alice-guid") → 8 requests/minute  → individual bucket, not blocked
+  Bob   (oid: "bob-guid")  → 20 requests/minute → hits his own limit, Alice unaffected
+```
+
+The implementation uses `slowapi`, a FastAPI-compatible wrapper around the `limits` library. Rate limit state is stored in memory per process by default. Horizontal scaling (multiple Container App replicas) means each replica tracks its own counters independently — for strict multi-replica enforcement, a shared Redis backend can be configured.
+
+→ See [Production Hardening](production-hardening.md#1-rate-limiting) for configuration options and the implementation walkthrough.
+
+---
+
+## What is Context Window Budget Management?
+
+Large language models process everything as a stream of tokens — numbers representing words or word-pieces. Every model has a maximum number of tokens it can process in one call. For GPT-5.1 this is 128,000 tokens, which sounds enormous, but a production RAG system can exceed it:
+
+```
+Typical chat request breakdown:
+  System prompt (grounding instructions)       :   ~600 tokens
+  5 retrieved document chunks × 400 tokens     :  2,000 tokens
+  30 turns of conversation history             : ~12,000 tokens
+  Current question                             :   ~50 tokens
+  Reserved for GPT's reply                     :  4,000 tokens
+  ─────────────────────────────────────────────────────────────
+  Total                                        : ~18,650 tokens
+```
+
+That fits. But a user with 200 turns of history, or a document with very dense content, can push the total past 128,000 tokens. Without management, Azure OpenAI returns an unhelpful HTTP 400 error and the user sees "Something went wrong."
+
+**Context budget management** solves this by measuring every part of the prompt in tokens **before** sending to Azure OpenAI, then trimming as needed according to a priority order:
+
+```
+Never dropped:
+  1. System prompt base (instructions, citation format rules)
+  2. Current user message (the thing the user just asked)
+
+Dropped if needed:
+  3. Retrieved document sources   → lowest-relevance sources dropped first
+  4. Conversation history         → oldest turns dropped first
+```
+
+Token counting uses `tiktoken` — the same tokenizer used internally by the GPT models. This makes the count exact (within a few tokens) rather than estimated. The 4-token overhead per message accounts for the ChatML format that Azure OpenAI uses to structure conversations internally.
+
+```
+Budget = 128,000 (context limit)
+       - 4,000  (completion reserve)
+       - 2      (reply-prime tokens)
+       = 123,998 tokens available for prompt content
+```
+
+When trimming occurs, the user still gets a complete response — they just get it from fewer retrieved sources or with the earliest turns of a very long conversation missing. This is far better than an error.
+
+→ See [Production Hardening](production-hardening.md#2-context-window-budget-management) for the full implementation.
+
+---
+
+## What is Content Safety Filtering?
+
+Large language models are powerful general-purpose text processors. That power means they can be manipulated — through carefully crafted inputs — into producing harmful outputs even when your system prompt explicitly instructs them not to. It also means ordinary users might occasionally ask questions that cross policy lines.
+
+**Azure AI Content Safety** is a service that screens text across four harm categories:
+
+| Category | What it catches |
+|----------|----------------|
+| **Hate** | Content targeting people based on protected characteristics |
+| **Self-Harm** | Content encouraging self-harm or suicide |
+| **Sexual** | Sexually explicit or adult content |
+| **Violence** | Graphic violence or instructions to harm others |
+
+Each category gets a severity score from 0 (safe) to 6 (severe). You configure a `block_threshold` — requests are blocked if any category meets or exceeds it. The default threshold of 4 blocks medium and high severity while allowing low-severity content (academic discussion, news context, etc.).
+
+**Two-gate design:** This system applies the check twice:
+
+```
+GATE 1 (input) — runs BEFORE the RAG pipeline
+  → Catches harmful questions before any embeddings or GPT calls are made
+  → Most cost-effective: stops bad actors early
+  → Returns HTTP 400 immediately
+
+GATE 2 (output) — runs AFTER GPT finishes streaming
+  → Catches unexpected model output
+  → Because the stream has already been sent, a flagged output emits
+     an error event instead of citations
+```
+
+**Fail-open:** If the Content Safety service itself is temporarily unavailable (network error, outage), requests are **allowed through** with a warning logged. The rationale: a Content Safety outage should not bring down the entire chat service, especially since GPT's own training provides a baseline safety layer. Compliance-critical deployments can change this to fail-closed.
+
+→ See [Production Hardening](production-hardening.md#3-content-safety-filtering) for configuration and the complete implementation.
+
+---
+
+## What is Semantic Response Caching?
+
+Caching is one of the oldest performance techniques in computing: store the result of an expensive operation so you can return it instantly the next time someone asks for the same thing. The challenge for a question-answering system is defining "the same thing."
+
+**Traditional (exact) caching** would only return a cached answer if the new question is character-for-character identical to a previous one. This is too strict — "What is our PTO policy?" and "How many vacation days do we get?" are the same question phrased differently.
+
+**Semantic caching** solves this by storing the meaning of questions as vector embeddings. When a new question arrives, instead of checking for a string match, the system checks for *semantic similarity* — whether the new question means the same thing as a stored one:
+
+```
+Cache stores:
+  "What is our parental leave policy?" → 3072-dim vector → [answer text]
+
+New question: "How many weeks of maternity leave do we get?"
+  → embedded → 3072-dim vector
+  → cosine similarity with "parental leave" question = 0.97
+  → 0.97 ≥ threshold (0.95)  → CACHE HIT → return stored answer
+
+New question: "How does the quarterly review cycle work?"
+  → embedded → 3072-dim vector
+  → cosine similarity = 0.18  → CACHE MISS → full RAG pipeline
+```
+
+**Cosine similarity** measures the angle between two vectors in high-dimensional space. Vectors representing similar meanings point in similar directions, regardless of the exact words used. A score of 1.0 means identical meaning; 0.0 means completely unrelated.
+
+**Why Azure AI Search as the cache backend?** Rather than introducing Redis (a new service, new infrastructure, new cost), this system stores the cache in a dedicated `rag-cache` index on the same Azure AI Search service already deployed for document retrieval. No new infrastructure is required — the `rag-cache` index is created automatically on startup. The HNSW vector search engine that powers document retrieval is identical to the one used for cache lookups.
+
+**Time-to-live (TTL):** Each cache entry stores a timestamp. Entries older than the configured TTL are treated as misses and re-generated. When documents change, cached answers referencing the old content naturally expire.
+
+**When the cache is bypassed:**
+- Multi-turn conversations (session_id present) — every follow-up is shaped by unique history
+- ACL-enforced users — different users see different documents and may get different answers
+
+→ See [Production Hardening](production-hardening.md#4-semantic-response-caching) for configuration, the full end-to-end flow, and how the embedding is computed only once per request.

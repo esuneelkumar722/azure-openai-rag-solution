@@ -23,6 +23,7 @@ locals {
     app_insights          = "appi-${var.project_name}-${var.environment}"
     cosmos                = "cosmos-${var.project_name}-${var.environment}-${local.token}"
     managed_identity      = "id-${var.project_name}-${var.environment}"
+    content_safety        = "csafe-${var.project_name}-${var.environment}-${local.token}"
   }
 
   tags = {

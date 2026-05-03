@@ -83,6 +83,17 @@ module "speech" {
   tags                = local.tags
 }
 
+# Azure AI Content Safety — provisioned only when use_content_safety = true.
+module "content_safety" {
+  count  = var.use_content_safety ? 1 : 0
+  source = "./modules/content_safety"
+
+  resource_group_name = azurerm_resource_group.main.name
+  location            = var.location
+  account_name        = local.names.content_safety
+  tags                = local.tags
+}
+
 module "container_registry" {
   source = "./modules/container_registry"
 
@@ -193,6 +204,14 @@ resource "azurerm_role_assignment" "mi_doc_intel" {
   principal_id         = local.mi_principal_id
 }
 
+# Container App managed identity → call Azure AI Content Safety via AAD token
+resource "azurerm_role_assignment" "mi_content_safety" {
+  count                = var.use_content_safety ? 1 : 0
+  scope                = module.content_safety[0].account_id
+  role_definition_name = "Cognitive Services User"
+  principal_id         = local.mi_principal_id
+}
+
 # Container App managed identity → call Azure Speech via AAD token
 resource "azurerm_role_assignment" "mi_speech" {
   count                = (var.use_speech_input || var.use_speech_output) ? 1 : 0
@@ -249,6 +268,14 @@ resource "azurerm_role_assignment" "dev_storage_table" {
 resource "azurerm_role_assignment" "dev_doc_intel" {
   count                = local.assign_to_user ? 1 : 0
   scope                = module.document_intelligence.account_id
+  role_definition_name = "Cognitive Services User"
+  principal_id         = var.user_object_id
+}
+
+# Developer (running app locally with `az login`) → call Azure AI Content Safety via AAD token
+resource "azurerm_role_assignment" "dev_content_safety" {
+  count                = (local.assign_to_user && var.use_content_safety) ? 1 : 0
+  scope                = module.content_safety[0].account_id
   role_definition_name = "Cognitive Services User"
   principal_id         = var.user_object_id
 }
