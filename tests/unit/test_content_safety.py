@@ -5,10 +5,10 @@ All Azure SDK calls are mocked — no real Content Safety resource needed.
 Tests verify: safe pass-through, blocking on threshold, fail-open on errors.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from core.content_safety import ContentSafetyResult, check_text
+from core.content_safety import check_text
 
 
 def _make_client(category_scores: list[tuple[str, int]]) -> AsyncMock:

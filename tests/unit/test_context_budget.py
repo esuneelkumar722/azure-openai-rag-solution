@@ -4,7 +4,6 @@ Unit tests for rag/context_budget.py.
 All tests run without any Azure services — pure Python logic only.
 """
 
-import pytest
 from models.chat import Message
 from models.search import SearchResult
 from rag.context_budget import fit_to_budget

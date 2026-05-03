@@ -4,7 +4,6 @@ import logging
 import time
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel

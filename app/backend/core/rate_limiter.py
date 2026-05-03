@@ -13,10 +13,9 @@ replicas when horizontal scaling requires strict per-user enforcement.
 """
 
 import jwt
+from core.config import settings
 from fastapi import Request
 from slowapi import Limiter
-
-from core.config import settings
 
 
 def _rate_limit_key(request: Request) -> str:

@@ -18,7 +18,6 @@ Cache is bypassed when:
   - ACL enforcement is on for the user (each user sees different documents)
 """
 
-import json
 import logging
 import uuid
 from dataclasses import dataclass

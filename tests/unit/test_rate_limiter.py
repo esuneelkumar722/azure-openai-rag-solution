@@ -9,7 +9,6 @@ import base64
 import json
 from unittest.mock import MagicMock
 
-import pytest
 from core.rate_limiter import _rate_limit_key
 
 
