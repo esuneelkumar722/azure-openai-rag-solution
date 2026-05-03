@@ -54,14 +54,11 @@ name: CI / CD
 #        AZURE_OPENAI_CHAT_DEPLOYMENT = <your chat deployment name>
 #        RAG_ENDPOINT          = <your Container App public URL>
 #
-# Until the variables are set: terraform and deploy jobs skip gracefully.
+# Until the variables are set: terraform, build-and-push, safety-gate, and deploy jobs fail with clear error messages.
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch: # Trigger manually from: Actions → "CI / CD" → "Run workflow"
 
 # Required for GitHub OIDC token exchange with Azure
 permissions:
@@ -69,7 +66,6 @@ permissions:
   contents: read
 
 jobs:
-
   # ── Job 1: Backend quality gate ────────────────────────────────────────────
   backend:
     name: Backend — lint + tests
@@ -131,7 +127,6 @@ jobs:
     name: Safety gate (manual scenarios)
     runs-on: ubuntu-latest
     needs: [backend, frontend]
-    if: github.event_name == 'push'
 
     steps:
       - uses: actions/checkout@v4
@@ -144,6 +139,20 @@ jobs:
       - name: Install evaluation dependencies
         run: pip install "azure-ai-evaluation>=1.9.0" azure-identity httpx python-dotenv
 
+      - name: Preflight — verify required secrets and variables
+        run: |
+          MISSING=""
+          [ -z "${{ secrets.RAG_ENDPOINT }}" ]                 && MISSING="${MISSING}\n  - RAG_ENDPOINT  (Settings → Secrets → Actions)"
+          [ -z "${{ secrets.AZURE_OPENAI_ENDPOINT }}" ]        && MISSING="${MISSING}\n  - AZURE_OPENAI_ENDPOINT  (Settings → Secrets → Actions)"
+          [ -z "${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}" ] && MISSING="${MISSING}\n  - AZURE_OPENAI_CHAT_DEPLOYMENT  (Settings → Secrets → Actions)"
+          [ -z "${{ vars.AZURE_CLIENT_ID }}" ]                 && MISSING="${MISSING}\n  - AZURE_CLIENT_ID  (Settings → Variables → Actions)"
+          [ -z "${{ vars.AZURE_TENANT_ID }}" ]                 && MISSING="${MISSING}\n  - AZURE_TENANT_ID  (Settings → Variables → Actions)"
+          [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]           && MISSING="${MISSING}\n  - AZURE_SUBSCRIPTION_ID  (Settings → Variables → Actions)"
+          if [ -n "$MISSING" ]; then
+            printf "❌ Safety gate — missing required configuration:%b\n" "$MISSING"
+            exit 1
+          fi
+
       - name: Run safety gate
         env:
           AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
@@ -152,10 +161,6 @@ jobs:
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
-          if [ -z "${{ secrets.RAG_ENDPOINT }}" ]; then
-            echo "RAG_ENDPOINT not configured — skipping safety gate."
-            exit 0
-          fi
           python evals/safety_evaluate.py \
             --mode manual \
             --endpoint "${{ secrets.RAG_ENDPOINT }}" \
@@ -177,28 +182,27 @@ jobs:
     name: Infrastructure — terraform apply
     runs-on: ubuntu-latest
     needs: [backend, frontend, safety-gate]
-    if: github.event_name == 'push'
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check OIDC variables
-        id: check
+      - name: Preflight — verify required variables
         run: |
-          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ]; then
-            echo "AZURE_CLIENT_ID not set — skipping Terraform."
-            echo "skip=true" >> $GITHUB_OUTPUT
-          else
-            echo "skip=false" >> $GITHUB_OUTPUT
+          MISSING=""
+          [ -z "${{ vars.AZURE_CLIENT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_CLIENT_ID"
+          [ -z "${{ vars.AZURE_TENANT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_TENANT_ID"
+          [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ] && MISSING="${MISSING}\n  - AZURE_SUBSCRIPTION_ID"
+          [ -z "${{ vars.AZURE_USER_OBJECT_ID }}" ]  && MISSING="${MISSING}\n  - AZURE_USER_OBJECT_ID"
+          if [ -n "$MISSING" ]; then
+            printf "❌ Terraform — missing required GitHub Variables (Settings → Variables → Actions):%b\n" "$MISSING"
+            exit 1
           fi
 
       - uses: hashicorp/setup-terraform@v3
-        if: steps.check.outputs.skip == 'false'
         with:
           terraform_version: "~1.9"
 
       - name: Azure login (OIDC — no client secret)
-        if: steps.check.outputs.skip == 'false'
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -206,7 +210,6 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Terraform init
-        if: steps.check.outputs.skip == 'false'
         working-directory: infra
         # ARM_USE_OIDC=true bypasses Azure CLI auth (which rejects service principals)
         # and tells Terraform to exchange the OIDC token directly for Azure credentials.
@@ -219,12 +222,10 @@ jobs:
         run: terraform init
 
       - name: Terraform validate
-        if: steps.check.outputs.skip == 'false'
         working-directory: infra
         run: terraform validate
 
       - name: Terraform apply
-        if: steps.check.outputs.skip == 'false'
         working-directory: infra
         env:
           ARM_USE_OIDC: "true"
@@ -239,10 +240,20 @@ jobs:
     name: Build & push to ACR
     runs-on: ubuntu-latest
     needs: [terraform]
-    if: github.event_name == 'push'
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Preflight — verify required secrets and variables
+        run: |
+          MISSING=""
+          [ -z "${{ secrets.ACR_USERNAME }}" ] && MISSING="${MISSING}\n  - ACR_USERNAME  (Settings → Secrets → Actions)"
+          [ -z "${{ secrets.ACR_PASSWORD }}" ] && MISSING="${MISSING}\n  - ACR_PASSWORD  (Settings → Secrets → Actions)"
+          [ -z "${{ vars.ACR_REGISTRY }}" ]    && MISSING="${MISSING}\n  - ACR_REGISTRY  (Settings → Variables → Actions)"
+          if [ -n "$MISSING" ]; then
+            printf "❌ Build & push — missing required configuration:%b\n" "$MISSING"
+            exit 1
+          fi
 
       - name: Log in to ACR
         uses: docker/login-action@v3
@@ -276,22 +287,26 @@ jobs:
     name: Deploy to Container Apps
     runs-on: ubuntu-latest
     needs: [build-and-push]
-    if: github.event_name == 'push'
     environment: production
 
     steps:
-      - name: Check OIDC variables
-        id: check
+      - name: Preflight — verify required variables
         run: |
-          if [ -z "${{ vars.AZURE_CLIENT_ID }}" ]; then
-            echo "AZURE_CLIENT_ID not set — skipping deploy."
-            echo "skip=true" >> $GITHUB_OUTPUT
-          else
-            echo "skip=false" >> $GITHUB_OUTPUT
+          MISSING=""
+          [ -z "${{ vars.AZURE_CLIENT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_CLIENT_ID"
+          [ -z "${{ vars.AZURE_TENANT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_TENANT_ID"
+          [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ] && MISSING="${MISSING}\n  - AZURE_SUBSCRIPTION_ID"
+          [ -z "${{ vars.ACR_REGISTRY }}" ]          && MISSING="${MISSING}\n  - ACR_REGISTRY"
+          [ -z "${{ vars.CONTAINER_APP_NAME }}" ]    && MISSING="${MISSING}\n  - CONTAINER_APP_NAME"
+          [ -z "${{ vars.CONTAINER_APP_RG }}" ]      && MISSING="${MISSING}\n  - CONTAINER_APP_RG"
+          [ -z "${{ vars.CONTAINER_APP_URL }}" ]     && MISSING="${MISSING}\n  - CONTAINER_APP_URL"
+          [ -z "${{ vars.INGESTION_JOB_NAME }}" ]    && MISSING="${MISSING}\n  - INGESTION_JOB_NAME"
+          if [ -n "$MISSING" ]; then
+            printf "❌ Deploy — missing required GitHub Variables (Settings → Variables → Actions):%b\n" "$MISSING"
+            exit 1
           fi
 
       - name: Azure login (OIDC)
-        if: steps.check.outputs.skip == 'false'
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -299,7 +314,6 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Deploy backend
-        if: steps.check.outputs.skip == 'false'
         run: |
           az containerapp update \
             --name "${{ vars.CONTAINER_APP_NAME }}" \
@@ -307,7 +321,6 @@ jobs:
             --image "${{ vars.ACR_REGISTRY }}/backend:${{ github.sha }}"
 
       - name: Deploy ingestion job
-        if: steps.check.outputs.skip == 'false'
         run: |
           az containerapp job update \
             --name "${{ vars.INGESTION_JOB_NAME }}" \
@@ -315,7 +328,6 @@ jobs:
             --image "${{ vars.ACR_REGISTRY }}/ingestion-job:${{ github.sha }}"
 
       - name: Smoke test
-        if: steps.check.outputs.skip == 'false'
         run: |
           sleep 30
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
