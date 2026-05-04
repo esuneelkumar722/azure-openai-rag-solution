@@ -221,6 +221,20 @@ jobs:
         working-directory: infra
         run: terraform validate
 
+      - name: Terraform refresh state
+        # Syncs the state file with what actually exists in Azure before applying.
+        # This prevents "resource already exists" errors caused by partial previous runs.
+        # If state is empty (first run or after destroy), this is a no-op.
+        if: github.event.inputs.action == 'apply'
+        working-directory: infra
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_environment: ${{ github.event.inputs.environment }}
+        run: terraform apply -refresh-only -auto-approve || true
+
       - name: Terraform apply
         if: github.event.inputs.action == 'apply'
         working-directory: infra

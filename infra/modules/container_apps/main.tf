@@ -20,16 +20,16 @@ resource "azurerm_user_assigned_identity" "main" {
 #
 # Two subjects: one for pushes to main, one for pull requests.
 resource "azurerm_federated_identity_credential" "github_main" {
-  name      = "github-actions-main"
-  parent_id = azurerm_user_assigned_identity.main.id
+  name                      = "github-actions-main"
+  user_assigned_identity_id = azurerm_user_assigned_identity.main.id
   issuer    = "https://token.actions.githubusercontent.com"
   subject   = "repo:${var.github_repo}:ref:refs/heads/main"
   audience  = ["api://AzureADTokenExchange"]
 }
 
 resource "azurerm_federated_identity_credential" "github_pr" {
-  name      = "github-actions-pr"
-  parent_id = azurerm_user_assigned_identity.main.id
+  name                      = "github-actions-pr"
+  user_assigned_identity_id = azurerm_user_assigned_identity.main.id
   issuer    = "https://token.actions.githubusercontent.com"
   subject   = "repo:${var.github_repo}:pull_request"
   audience  = ["api://AzureADTokenExchange"]
