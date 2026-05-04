@@ -379,7 +379,18 @@ az role assignment create \
   --assignee $PRINCIPAL_ID \
   --scope /subscriptions/$SUB_ID
 
-# 4 — Terraform backend storage (meta-infrastructure — created here once, NOT by Terraform)
+# 4 — User Access Administrator at subscription scope
+# Terraform creates role assignments between app resources (OpenAI, Search, ACR, Storage).
+# This role is scoped to subscription but only assigned to this specific managed identity
+# which can only authenticate via OIDC from your repo + branch — no general risk.
+# Scoping to the resource group is NOT sufficient: the RG is deleted on terraform destroy
+# which deletes the role assignment too, breaking the next apply.
+az role assignment create \
+  --role "User Access Administrator" \
+  --assignee $PRINCIPAL_ID \
+  --scope /subscriptions/$SUB_ID
+
+# 5 — Terraform backend storage (meta-infrastructure — created here once, NOT by Terraform)
 az storage account create \
   --name $STATE_STORAGE \
   --resource-group $RESOURCE_GROUP \
@@ -388,7 +399,7 @@ az storage account create \
   --min-tls-version TLS1_2
 az storage container create --name tfstate --account-name $STATE_STORAGE --auth-mode login
 
-# 5 — Storage Blob Data Contributor (needed for use_azuread_auth in providers.tf)
+# 6 — Storage Blob Data Contributor (needed for use_azuread_auth in providers.tf)
 SA_ID=$(az storage account show --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --query id -o tsv)
 az role assignment create --role "Storage Blob Data Contributor" --assignee $PRINCIPAL_ID --scope $SA_ID
 ```
@@ -413,11 +424,16 @@ $PRINCIPAL_ID = az identity show --name $IDENTITY_NAME --resource-group $RESOURC
 $SUB_ID       = az account show --query id -o tsv
 az role assignment create --role Contributor --assignee $PRINCIPAL_ID --scope /subscriptions/$SUB_ID
 
-# 4 — Terraform backend storage
+# 4 — User Access Administrator at subscription scope
+# Survives terraform destroy/apply cycles — scoping to the RG is wrong because
+# terraform destroy deletes the RG and all role assignments inside it.
+az role assignment create --role "User Access Administrator" --assignee $PRINCIPAL_ID --scope /subscriptions/$SUB_ID
+
+# 5 — Terraform backend storage
 az storage account create --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --sku Standard_LRS --allow-blob-public-access false --min-tls-version TLS1_2
 az storage container create --name tfstate --account-name $STATE_STORAGE --auth-mode login
 
-# 5 — Storage Blob Data Contributor role
+# 6 — Storage Blob Data Contributor role
 $SA_ID = az storage account show --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --query id -o tsv
 az role assignment create --role "Storage Blob Data Contributor" --assignee $PRINCIPAL_ID --scope $SA_ID
 ```
