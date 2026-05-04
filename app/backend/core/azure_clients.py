@@ -120,6 +120,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         credential=credential,
     )
 
+    # Ensure the search index schema exists before serving any traffic.
+    # Idempotent — no-op if the index already exists (code-only redeploys).
+    # On a fresh deploy or after terraform destroy + apply, this creates the
+    # empty schema so the app returns 'no results' instead of a 500 error.
+    from ingestion.indexer import ensure_index
+    await ensure_index(app.state.index_client, settings.azure_search_index_name)
+
     app.state.blob_client = BlobServiceClient(
         account_url=f"https://{settings.azure_storage_account}.blob.core.windows.net",
         credential=credential,

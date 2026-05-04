@@ -248,7 +248,9 @@ python -c "import fastapi, openai, azure.identity; print('All dependencies insta
 
 ## Step 6: Index Documents
 
-There are sample documents in `data/` — let's index them so you have something to ask questions about:
+There are sample documents in `data/` — let's index them so you have something to ask questions about.
+
+> **Note:** The `documents` index schema is created automatically when the app starts up for the first time (`azure_clients.py` calls `ensure_index()` in the lifespan hook — the same pattern used for Table Storage). Running `prepdocs.py` below adds document content to that already-existing empty index.
 
 ```bash
 # Still in app/backend/

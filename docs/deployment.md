@@ -631,4 +631,6 @@ Destroys everything in `rg-aoairag-dev`. Takes ~5 minutes. All data (indexed doc
 
 **Important:** `terraform destroy` also destroys the state backend storage account. See [Recreating Infrastructure After Destroy](#recreating-infrastructure-after-destroy) for the full recovery workflow.
 
+**Document data after destroy:** The Azure AI Search index and all its content are deleted with the Search service. After a fresh `terraform apply` and deploy, the app recreates the empty index schema automatically at startup (same as it does for the Table Storage schema). You must re-upload your documents through the UI. This is by design: destroy means wipe everything.
+
 **Cost-saving tip:** `terraform destroy` between development sessions and `terraform apply` to recreate — you pay only for the time resources exist. Budget ~15 minutes for recreation and ~5 minutes for document re-indexing.
