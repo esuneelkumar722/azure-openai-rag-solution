@@ -13,11 +13,11 @@ terraform {
   }
 
   # Remote state in Azure Blob Storage — shared between local dev and CI.
-  # State lives in the same storage account as app blobs (tfstate container).
-  # After terraform destroy, this account is gone — recreate it manually
-  # before re-running terraform init (see README / recreate workflow).
+  # Stored in rg-aoairag-bootstrap (dedicated meta-infrastructure resource group).
+  # This resource group is created ONCE by the bootstrap script and is NEVER
+  # managed or destroyed by Terraform — it survives terraform destroy.
   backend "azurerm" {
-    resource_group_name  = "rg-aoairag-dev"
+    resource_group_name  = "rg-aoairag-bootstrap"
     storage_account_name = "staoairagdev5vqomw"
     container_name       = "tfstate"
     key                  = "aoairag.tfstate"

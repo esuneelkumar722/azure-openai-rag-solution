@@ -41,8 +41,9 @@ name: CI / CD
 # One-time bootstrap (run once per subscription from Azure Cloud Shell):
 #   https://shell.azure.com — nothing to install locally
 #
-#   RESOURCE_GROUP="rg-aoairag-dev"
+#   RESOURCE_GROUP="rg-aoairag-bootstrap"   # Dedicated meta-infra RG — Terraform NEVER touches this
 #   IDENTITY_NAME="id-aoairag-dev"
+#   STATE_STORAGE="staoairagdev5vqomw"
 #   GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"
 #
 #   az group create --name $RESOURCE_GROUP --location eastus2
@@ -54,10 +55,13 @@ name: CI / CD
 #     --issuer https://token.actions.githubusercontent.com \
 #     --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
 #     --audiences api://AzureADTokenExchange
-#   az role assignment create \
-#     --role Contributor \
-#     --assignee $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv) \
-#     --scope /subscriptions/$(az account show --query id -o tsv)
+#   PRINCIPAL_ID=$(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv)
+#   SUB_ID=$(az account show --query id -o tsv)
+#   az role assignment create --role Contributor --assignee $PRINCIPAL_ID --scope /subscriptions/$SUB_ID
+#   az storage account create --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --sku Standard_LRS --allow-blob-public-access false --min-tls-version TLS1_2
+#   az storage container create --name tfstate --account-name $STATE_STORAGE --auth-mode login
+#   SA_ID=$(az storage account show --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --query id -o tsv)
+#   az role assignment create --role "Storage Blob Data Contributor" --assignee $PRINCIPAL_ID --scope $SA_ID
 #
 # Then set exactly 3 GitHub Variables (Settings → Variables → Actions) — set once, never change:
 #   AZURE_CLIENT_ID       = $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)

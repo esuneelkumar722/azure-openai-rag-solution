@@ -68,66 +68,15 @@ az storage blob download \
 
 ### Recreating Infrastructure After Destroy
 
-When you run `terraform destroy`, the state backend storage account is destroyed too. This creates a chicken-and-egg problem: Terraform needs the backend to initialize, but the backend was destroyed. Follow these steps to recover:
+When you run `terraform destroy`, **only the app infrastructure in `rg-aoairag-dev` is destroyed**. The Terraform state storage account and managed identity live in `rg-aoairag-bootstrap` — a separate resource group that Terraform never manages and never destroys.
 
-1. **Set the correct subscription:**
-   ```bash
-   az account set --subscription "your-subscription-name"
-   ```
+This means the chicken-and-egg problem no longer exists. After a destroy:
 
-2. **Create the resource group (if destroyed):**
-   ```bash
-   az group create --name rg-aoairag-dev --location eastus2
-   ```
+1. **Run the pipeline again with `action=apply`** — Terraform initializes against the existing state backend and recreates all app infrastructure from scratch.
 
-3. **Create a new storage account for state:**
-   ```bash
-   az storage account create --name <new-storage-account> --resource-group rg-aoairag-dev --location eastus2 --sku Standard_LRS --allow-blob-public-access false
-   ```
+That's it. No manual recovery steps needed.
 
-4. **Create the tfstate container:**
-   ```bash
-   az storage container create --name tfstate --account-name <new-storage-account> --auth-mode login
-   ```
-
-5. **Assign yourself Storage Blob Data Contributor on the new account:**
-   ```bash
-   az role assignment create --assignee $(az ad signed-in-user show --query id -o tsv) --role "Storage Blob Data Contributor" --scope /subscriptions/<sub-id>/resourceGroups/rg-aoairag-dev/providers/Microsoft.Storage/storageAccounts/<new-storage-account>
-   ```
-   RBAC propagation can take up to 10 minutes.
-
-6. **Update `providers.tf`** — change `storage_account_name` to match the new account name.
-
-7. **Re-initialize and apply:**
-   ```bash
-   cd infra
-   terraform init -reconfigure
-   terraform apply
-   ```
-
-8. **If Terraform created a different storage account** (because `random_string` generated a new suffix), update `providers.tf` again with the Terraform-created name, then:
-   ```bash
-   terraform init -reconfigure
-   terraform state push errored.tfstate   # if apply saved state locally before failing
-   terraform apply
-   ```
-
-9. **Import manually-created resources** if Terraform reports conflicts:
-   ```bash
-   terraform import azurerm_resource_group.main /subscriptions/<sub-id>/resourceGroups/rg-aoairag-dev
-   ```
-
-10. **Update `.env` from new outputs:**
-    ```bash
-    terraform output
-    ```
-    Copy the new endpoints into `.env`.
-
-11. **Re-index documents:**
-    ```bash
-    cd ../app/backend
-    python prepdocs.py --dir ../../data/
-    ```
+If for any reason `rg-aoairag-bootstrap` or the state storage was manually deleted, re-run the full bootstrap from the [CI/CD Pipeline Setup](#cicd-pipeline-setup) section above.
 
 ---
 
@@ -404,7 +353,7 @@ az account set --subscription "your-subscription-name"
 > **Bash:**
 
 ```bash
-RESOURCE_GROUP="rg-aoairag-dev"
+RESOURCE_GROUP="rg-aoairag-bootstrap"       # Dedicated meta-infra RG — Terraform never touches this
 IDENTITY_NAME="id-aoairag-dev"
 STATE_STORAGE="staoairagdev5vqomw"           # Terraform backend storage (from infra/providers.tf)
 GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
@@ -447,7 +396,7 @@ az role assignment create --role "Storage Blob Data Contributor" --assignee $PRI
 > **PowerShell** (if Cloud Shell opened in PowerShell mode):
 
 ```powershell
-$RESOURCE_GROUP  = "rg-aoairag-dev"
+$RESOURCE_GROUP  = "rg-aoairag-bootstrap"       # Dedicated meta-infra RG — Terraform never touches this
 $IDENTITY_NAME   = "id-aoairag-dev"
 $STATE_STORAGE   = "staoairagdev5vqomw"           # Terraform backend storage (from infra/providers.tf)
 $GITHUB_REPO     = "YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this

@@ -376,7 +376,7 @@ Add these at: **GitHub repo → Settings → Variables → Actions**
 > **Bash** (default — select Bash when opening Cloud Shell):
 
 ```bash
-RESOURCE_GROUP="rg-aoairag-dev"
+RESOURCE_GROUP="rg-aoairag-bootstrap"       # Dedicated meta-infra RG — Terraform never touches this
 IDENTITY_NAME="id-aoairag-dev"
 STATE_STORAGE="staoairagdev5vqomw"           # Terraform backend storage account name (from infra/providers.tf)
 GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
@@ -424,7 +424,7 @@ echo "AZURE_SUBSCRIPTION_ID: $(az account show --query id -o tsv)"
 > **PowerShell** (if your Cloud Shell defaults to PowerShell):
 
 ```powershell
-$RESOURCE_GROUP  = "rg-aoairag-dev"
+$RESOURCE_GROUP  = "rg-aoairag-bootstrap"       # Dedicated meta-infra RG — Terraform never touches this
 $IDENTITY_NAME   = "id-aoairag-dev"
 $STATE_STORAGE   = "staoairagdev5vqomw"           # Terraform backend storage account name (from infra/providers.tf)
 $GITHUB_REPO     = "YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
@@ -567,8 +567,9 @@ No secrets. No ACR credentials. No resource names. Everything else is read autom
 **Bootstrap steps (run once in [Azure Cloud Shell](https://shell.azure.com)):**
 
 ```bash
-RESOURCE_GROUP="rg-aoairag-dev"
+RESOURCE_GROUP="rg-aoairag-bootstrap"       # Dedicated meta-infra RG — Terraform never touches this
 IDENTITY_NAME="id-aoairag-dev"
+STATE_STORAGE="staoairagdev5vqomw"
 GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"  # ← update this
 
 az group create --name $RESOURCE_GROUP --location eastus2
@@ -582,10 +583,14 @@ az identity federated-credential create \
   --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
   --audiences api://AzureADTokenExchange
 
-az role assignment create \
-  --role Contributor \
-  --assignee $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv) \
-  --scope /subscriptions/$(az account show --query id -o tsv)
+PRINCIPAL_ID=$(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv)
+SUB_ID=$(az account show --query id -o tsv)
+az role assignment create --role Contributor --assignee $PRINCIPAL_ID --scope /subscriptions/$SUB_ID
+
+az storage account create --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --sku Standard_LRS --allow-blob-public-access false --min-tls-version TLS1_2
+az storage container create --name tfstate --account-name $STATE_STORAGE --auth-mode login
+SA_ID=$(az storage account show --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --query id -o tsv)
+az role assignment create --role "Storage Blob Data Contributor" --assignee $PRINCIPAL_ID --scope $SA_ID
 
 # Print the 3 values to add to GitHub
 echo "AZURE_CLIENT_ID:       $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)"
