@@ -380,6 +380,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [terraform, deploy]
     if: github.event.inputs.action == 'apply'
+    # Environment context required — vars.AZURE_* live at environment level, not repo level.
+    environment: ${{ github.event.inputs.environment }}
 
     steps:
       - uses: actions/checkout@v4
