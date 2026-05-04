@@ -4,61 +4,86 @@ name: CI / CD
 # PIPELINE OVERVIEW
 #
 #   ┌──────────┐  ┌──────────┐
-#   │ backend  │  │ frontend │  ← parallel — every push + PR
+#   │ backend  │  │ frontend │  ← always run — quality gates
 #   └────┬─────┘  └────┬─────┘
 #        └──────┬───────┘
 #               ▼
-#        ┌─────────────┐
-#        │ safety-gate │  ← push to main only
-#        └──────┬──────┘
+#        ┌──────────────────────────────────┐
+#        │           terraform              │  ← apply OR destroy (your choice)
+#        │  action=apply  → creates infra   │    captures all outputs dynamically
+#        │  action=destroy → tears it down  │    managed identity survives destroy
+#        └──────┬───────────────────────────┘
+#               │  (only when action == apply)
 #               ▼
 #        ┌──────────────────┐
-#        │    terraform     │  ← idempotent infrastructure
-#        │  Day 1: creates  │    push to main only
-#        │  Day 2+: no-op   │    SKIPPED until OIDC vars are set
+#        │  build-and-push  │  ← OIDC ACR login — no username/password ever
+#        │                  │    ACR name read from terraform output
 #        └──────┬───────────┘
 #               ▼
 #        ┌──────────────────┐
-#        │  build-and-push  │  ← Docker images → ACR
+#        │     deploy       │  ← all names/URLs from terraform output
 #        └──────┬───────────┘
 #               ▼
 #        ┌──────────────────┐
-#        │     deploy       │  ← Container Apps update + health check
+#        │   safety-gate    │  ← post-deploy validation
+#        │                  │    app URL from terraform output
 #        └──────────────────┘
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # AUTHENTICATION — GitHub OIDC (no service principal or client secret needed)
 #
 # How it works:
-#   Terraform creates a federated identity credential on the managed identity.
 #   GitHub Actions exchanges its OIDC token for an Azure access token automatically.
-#   No app registration. No client secret. No sensitive values in this file.
+#   The managed identity has a federated credential that trusts this repo + branch.
+#   No app registration. No client secret. No passwords. No ACR credentials.
+#   ACR login uses `az acr login` (OIDC session) — no token stored anywhere.
 #
-# One-time setup (after running terraform apply locally for the first time):
-#   1. Get the managed identity client ID:
-#        terraform -chdir=infra output managed_identity_client_id
-#   2. Add as GitHub Variables (Settings → Variables → Actions):
-#        AZURE_CLIENT_ID       = <managed identity client ID from step 1>
-#        AZURE_TENANT_ID       = <your Azure tenant ID>
-#        AZURE_SUBSCRIPTION_ID = <your Azure subscription ID>
-#        AZURE_USER_OBJECT_ID  = <your personal Azure AD object ID>
-#        ACR_REGISTRY          = <your ACR login server e.g. myacr.azurecr.io>
-#        CONTAINER_APP_NAME    = <your Container App name>
-#        CONTAINER_APP_RG      = <your resource group name>
-#        CONTAINER_APP_URL     = <your Container App public URL>
-#        INGESTION_JOB_NAME    = <your ingestion job name>
-#   3. Add as GitHub Secrets (Settings → Secrets → Actions):
-#        ACR_USERNAME          = <ACR token username>
-#        ACR_PASSWORD          = <ACR token password>
-#        AZURE_OPENAI_ENDPOINT = <your OpenAI endpoint>
-#        AZURE_OPENAI_CHAT_DEPLOYMENT = <your chat deployment name>
-#        RAG_ENDPOINT          = <your Container App public URL>
+# One-time bootstrap (run once per subscription from Azure Cloud Shell):
+#   https://shell.azure.com — nothing to install locally
 #
-# Until the variables are set: terraform, build-and-push, safety-gate, and deploy jobs fail with clear error messages.
+#   RESOURCE_GROUP="rg-aoairag-dev"
+#   IDENTITY_NAME="id-aoairag-dev"
+#   GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"
+#
+#   az group create --name $RESOURCE_GROUP --location eastus2
+#   az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
+#   az identity federated-credential create \
+#     --name github-actions \
+#     --identity-name $IDENTITY_NAME \
+#     --resource-group $RESOURCE_GROUP \
+#     --issuer https://token.actions.githubusercontent.com \
+#     --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
+#     --audiences api://AzureADTokenExchange
+#   az role assignment create \
+#     --role Contributor \
+#     --assignee $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv) \
+#     --scope /subscriptions/$(az account show --query id -o tsv)
+#
+# Then set exactly 3 GitHub Variables (Settings → Variables → Actions) — set once, never change:
+#   AZURE_CLIENT_ID       = $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)
+#   AZURE_TENANT_ID       = $(az account show --query tenantId -o tsv)
+#   AZURE_SUBSCRIPTION_ID = $(az account show --query id -o tsv)
+#
+# That is all. No secrets. No ACR credentials. No resource names. Nothing else.
+# Every other value is read dynamically from terraform output at pipeline runtime.
+# Switching subscriptions: run the bootstrap on the new subscription, update the 3 vars.
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
-  workflow_dispatch: # Trigger manually from: Actions → "CI / CD" → "Run workflow"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "dev"
+        type: choice
+        options: [dev, prod]
+      action:
+        description: "Terraform action"
+        required: true
+        default: "apply"
+        type: choice
+        options: [apply, destroy]
 
 # Required for GitHub OIDC token exchange with Azure
 permissions:
@@ -122,87 +147,40 @@ jobs:
         working-directory: app/frontend
         run: npm run build
 
-  # ── Job 3: Safety gate ─────────────────────────────────────────────────────
-  safety-gate:
-    name: Safety gate (manual scenarios)
+  # ── Job 3: Infrastructure — terraform apply or destroy ────────────────────
+  terraform:
+    name: Infrastructure — terraform ${{ github.event.inputs.action }}
     runs-on: ubuntu-latest
     needs: [backend, frontend]
+    outputs:
+      acr_registry: ${{ steps.tf_outputs.outputs.acr_registry }}
+      container_app_name: ${{ steps.tf_outputs.outputs.container_app_name }}
+      container_app_rg: ${{ steps.tf_outputs.outputs.container_app_rg }}
+      app_url: ${{ steps.tf_outputs.outputs.app_url }}
+      ingestion_job_name: ${{ steps.tf_outputs.outputs.ingestion_job_name }}
+      openai_endpoint: ${{ steps.tf_outputs.outputs.openai_endpoint }}
+      openai_deployment: ${{ steps.tf_outputs.outputs.openai_deployment }}
 
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install evaluation dependencies
-        run: pip install "azure-ai-evaluation>=1.9.0" azure-identity httpx python-dotenv
-
-      - name: Preflight — verify required secrets and variables
-        run: |
-          MISSING=""
-          [ -z "${{ secrets.RAG_ENDPOINT }}" ]                 && MISSING="${MISSING}\n  - RAG_ENDPOINT  (Settings → Secrets → Actions)"
-          [ -z "${{ secrets.AZURE_OPENAI_ENDPOINT }}" ]        && MISSING="${MISSING}\n  - AZURE_OPENAI_ENDPOINT  (Settings → Secrets → Actions)"
-          [ -z "${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}" ] && MISSING="${MISSING}\n  - AZURE_OPENAI_CHAT_DEPLOYMENT  (Settings → Secrets → Actions)"
-          [ -z "${{ vars.AZURE_CLIENT_ID }}" ]                 && MISSING="${MISSING}\n  - AZURE_CLIENT_ID  (Settings → Variables → Actions)"
-          [ -z "${{ vars.AZURE_TENANT_ID }}" ]                 && MISSING="${MISSING}\n  - AZURE_TENANT_ID  (Settings → Variables → Actions)"
-          [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ]           && MISSING="${MISSING}\n  - AZURE_SUBSCRIPTION_ID  (Settings → Variables → Actions)"
-          if [ -n "$MISSING" ]; then
-            printf "❌ Safety gate — missing required configuration:%b\n" "$MISSING"
-            exit 1
-          fi
-
-      - name: Run safety gate
-        env:
-          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
-          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-        run: |
-          python evals/safety_evaluate.py \
-            --mode manual \
-            --endpoint "${{ secrets.RAG_ENDPOINT }}" \
-            --threshold Medium \
-            --output evals/reports/safety_ci_latest.json
-
-      - name: Upload safety report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: safety-gate-report-${{ github.run_id }}
-          path: evals/reports/safety_ci_latest.json
-          retention-days: 30
-
-  # ── Job 4: Infrastructure — terraform apply ────────────────────────────────
-  # Runs terraform apply on every push to main (idempotent — safe always).
-  # Skipped until AZURE_CLIENT_ID GitHub Variable is configured.
-  terraform:
-    name: Infrastructure — terraform apply
-    runs-on: ubuntu-latest
-    needs: [backend, frontend, safety-gate]
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Preflight — verify required variables
+      - name: Preflight — verify required GitHub Variables
         run: |
           MISSING=""
           [ -z "${{ vars.AZURE_CLIENT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_CLIENT_ID"
           [ -z "${{ vars.AZURE_TENANT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_TENANT_ID"
           [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ] && MISSING="${MISSING}\n  - AZURE_SUBSCRIPTION_ID"
-          [ -z "${{ vars.AZURE_USER_OBJECT_ID }}" ]  && MISSING="${MISSING}\n  - AZURE_USER_OBJECT_ID"
           if [ -n "$MISSING" ]; then
-            printf "❌ Terraform — missing required GitHub Variables (Settings → Variables → Actions):%b\n" "$MISSING"
+            printf "❌ Missing required GitHub Variables (Settings → Variables → Actions):%b\n" "$MISSING"
             exit 1
           fi
 
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "~1.9"
+          terraform_wrapper: false
 
-      - name: Azure login (OIDC — no client secret)
+      - name: Azure login (OIDC)
         uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -211,9 +189,6 @@ jobs:
 
       - name: Terraform init
         working-directory: infra
-        # ARM_USE_OIDC=true bypasses Azure CLI auth (which rejects service principals)
-        # and tells Terraform to exchange the OIDC token directly for Azure credentials.
-        # use_azuread_auth=true in providers.tf handles local az login; ARM_ vars handle CI.
         env:
           ARM_USE_OIDC: "true"
           ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -226,41 +201,66 @@ jobs:
         run: terraform validate
 
       - name: Terraform apply
+        if: github.event.inputs.action == 'apply'
         working-directory: infra
         env:
           ARM_USE_OIDC: "true"
           ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          TF_VAR_user_object_id: ${{ vars.AZURE_USER_OBJECT_ID }}
+          TF_VAR_environment: ${{ github.event.inputs.environment }}
         run: terraform apply -auto-approve
 
-  # ── Job 5: Build & push Docker images to ACR ──────────────────────────────
+      - name: Terraform destroy
+        if: github.event.inputs.action == 'destroy'
+        working-directory: infra
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_environment: ${{ github.event.inputs.environment }}
+        run: terraform destroy -auto-approve
+
+      - name: Capture terraform outputs
+        id: tf_outputs
+        if: github.event.inputs.action == 'apply'
+        working-directory: infra
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          echo "acr_registry=$(terraform output -raw container_registry_server)"          >> $GITHUB_OUTPUT
+          echo "container_app_name=$(terraform output -raw container_app_name)"           >> $GITHUB_OUTPUT
+          echo "container_app_rg=$(terraform output -raw resource_group_name)"            >> $GITHUB_OUTPUT
+          echo "app_url=$(terraform output -raw app_url)"                                 >> $GITHUB_OUTPUT
+          echo "ingestion_job_name=$(terraform output -raw ingestion_job_name)"           >> $GITHUB_OUTPUT
+          echo "openai_endpoint=$(terraform output -raw openai_endpoint)"                 >> $GITHUB_OUTPUT
+          echo "openai_deployment=$(terraform output -raw openai_chat_deployment)"        >> $GITHUB_OUTPUT
+
+  # ── Job 4: Build & push Docker images to ACR ──────────────────────────────
+  # Skipped on destroy — no images to push when tearing down infrastructure.
+  # Uses OIDC-based `az acr login` — no ACR username or password needed ever.
   build-and-push:
     name: Build & push to ACR
     runs-on: ubuntu-latest
     needs: [terraform]
+    if: github.event.inputs.action == 'apply'
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Preflight — verify required secrets and variables
-        run: |
-          MISSING=""
-          [ -z "${{ secrets.ACR_USERNAME }}" ] && MISSING="${MISSING}\n  - ACR_USERNAME  (Settings → Secrets → Actions)"
-          [ -z "${{ secrets.ACR_PASSWORD }}" ] && MISSING="${MISSING}\n  - ACR_PASSWORD  (Settings → Secrets → Actions)"
-          [ -z "${{ vars.ACR_REGISTRY }}" ]    && MISSING="${MISSING}\n  - ACR_REGISTRY  (Settings → Variables → Actions)"
-          if [ -n "$MISSING" ]; then
-            printf "❌ Build & push — missing required configuration:%b\n" "$MISSING"
-            exit 1
-          fi
-
-      - name: Log in to ACR
-        uses: docker/login-action@v3
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
         with:
-          registry: ${{ vars.ACR_REGISTRY }}
-          username: ${{ secrets.ACR_USERNAME }}
-          password: ${{ secrets.ACR_PASSWORD }}
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Log in to ACR (OIDC — no username or password)
+        run: az acr login --name "${{ needs.terraform.outputs.acr_registry }}"
 
       - name: Build and push backend image
         uses: docker/build-push-action@v6
@@ -269,8 +269,8 @@ jobs:
           file: app/backend/Dockerfile
           push: true
           tags: |
-            ${{ vars.ACR_REGISTRY }}/backend:latest
-            ${{ vars.ACR_REGISTRY }}/backend:${{ github.sha }}
+            ${{ needs.terraform.outputs.acr_registry }}/backend:latest
+            ${{ needs.terraform.outputs.acr_registry }}/backend:${{ github.sha }}
 
       - name: Build and push ingestion job image
         uses: docker/build-push-action@v6
@@ -279,33 +279,18 @@ jobs:
           file: app/backend/Dockerfile.job
           push: true
           tags: |
-            ${{ vars.ACR_REGISTRY }}/ingestion-job:latest
-            ${{ vars.ACR_REGISTRY }}/ingestion-job:${{ github.sha }}
+            ${{ needs.terraform.outputs.acr_registry }}/ingestion-job:latest
+            ${{ needs.terraform.outputs.acr_registry }}/ingestion-job:${{ github.sha }}
 
-  # ── Job 6: Deploy to Azure Container Apps ─────────────────────────────────
+  # ── Job 5: Deploy to Azure Container Apps ─────────────────────────────────
   deploy:
     name: Deploy to Container Apps
     runs-on: ubuntu-latest
-    needs: [build-and-push]
+    needs: [terraform, build-and-push]
+    if: github.event.inputs.action == 'apply'
     environment: production
 
     steps:
-      - name: Preflight — verify required variables
-        run: |
-          MISSING=""
-          [ -z "${{ vars.AZURE_CLIENT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_CLIENT_ID"
-          [ -z "${{ vars.AZURE_TENANT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_TENANT_ID"
-          [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ] && MISSING="${MISSING}\n  - AZURE_SUBSCRIPTION_ID"
-          [ -z "${{ vars.ACR_REGISTRY }}" ]          && MISSING="${MISSING}\n  - ACR_REGISTRY"
-          [ -z "${{ vars.CONTAINER_APP_NAME }}" ]    && MISSING="${MISSING}\n  - CONTAINER_APP_NAME"
-          [ -z "${{ vars.CONTAINER_APP_RG }}" ]      && MISSING="${MISSING}\n  - CONTAINER_APP_RG"
-          [ -z "${{ vars.CONTAINER_APP_URL }}" ]     && MISSING="${MISSING}\n  - CONTAINER_APP_URL"
-          [ -z "${{ vars.INGESTION_JOB_NAME }}" ]    && MISSING="${MISSING}\n  - INGESTION_JOB_NAME"
-          if [ -n "$MISSING" ]; then
-            printf "❌ Deploy — missing required GitHub Variables (Settings → Variables → Actions):%b\n" "$MISSING"
-            exit 1
-          fi
-
       - name: Azure login (OIDC)
         uses: azure/login@v2
         with:
@@ -316,22 +301,72 @@ jobs:
       - name: Deploy backend
         run: |
           az containerapp update \
-            --name "${{ vars.CONTAINER_APP_NAME }}" \
-            --resource-group "${{ vars.CONTAINER_APP_RG }}" \
-            --image "${{ vars.ACR_REGISTRY }}/backend:${{ github.sha }}"
+            --name "${{ needs.terraform.outputs.container_app_name }}" \
+            --resource-group "${{ needs.terraform.outputs.container_app_rg }}" \
+            --image "${{ needs.terraform.outputs.acr_registry }}/backend:${{ github.sha }}"
 
       - name: Deploy ingestion job
         run: |
           az containerapp job update \
-            --name "${{ vars.INGESTION_JOB_NAME }}" \
-            --resource-group "${{ vars.CONTAINER_APP_RG }}" \
-            --image "${{ vars.ACR_REGISTRY }}/ingestion-job:${{ github.sha }}"
+            --name "${{ needs.terraform.outputs.ingestion_job_name }}" \
+            --resource-group "${{ needs.terraform.outputs.container_app_rg }}" \
+            --image "${{ needs.terraform.outputs.acr_registry }}/ingestion-job:${{ github.sha }}"
 
       - name: Smoke test
         run: |
           sleep 30
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-            "${{ vars.CONTAINER_APP_URL }}/health" \
+            "${{ needs.terraform.outputs.app_url }}/health" \
             --max-time 15 || echo "000")
           echo "Health: HTTP $STATUS"
           [ "$STATUS" = "200" ] && echo "Deployment healthy." || exit 1
+
+  # ── Job 6: Safety gate ─────────────────────────────────────────────────────
+  # Runs post-deploy against the live environment.
+  # Skipped on destroy — no live app to test.
+  # All values (endpoint, OpenAI config) come from terraform outputs — nothing stored in GitHub.
+  safety-gate:
+    name: Safety gate (manual scenarios)
+    runs-on: ubuntu-latest
+    needs: [terraform, deploy]
+    if: github.event.inputs.action == 'apply'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install evaluation dependencies
+        run: pip install "azure-ai-evaluation>=1.9.0" azure-identity httpx python-dotenv
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run safety gate
+        env:
+          AZURE_OPENAI_ENDPOINT: ${{ needs.terraform.outputs.openai_endpoint }}
+          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ needs.terraform.outputs.openai_deployment }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          python evals/safety_evaluate.py \
+            --mode manual \
+            --endpoint "${{ needs.terraform.outputs.app_url }}" \
+            --threshold Medium \
+            --output evals/reports/safety_ci_latest.json
+
+      - name: Upload safety report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: safety-gate-report-${{ github.run_id }}
+          path: evals/reports/safety_ci_latest.json
+          retention-days: 30

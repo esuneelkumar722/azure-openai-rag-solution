@@ -363,81 +363,143 @@ The GitHub Actions pipeline automates everything after the one-time bootstrap.
 ### Pipeline Architecture
 
 ```
-Every push to main:
+Manual trigger (Actions → "CI / CD" → Run workflow):
+
+  You choose:
+    environment: dev | prod
+    action:      apply | destroy
 
 Job 1: backend    ──┐
-Job 2: frontend   ──┤ (parallel) lint, tests, type check, build
+Job 2: frontend   ──┤ (parallel) lint, tests, type check, build — always run
                     ↓
-Job 3: safety-gate   21 adversarial scenarios against live endpoint
-                    ↓
-Job 4: terraform     terraform apply (idempotent — ~30s if no changes)
-                    ↓
-Job 5: build-and-push  Docker build + push to ACR (both images)
-                    ↓
-Job 6: deploy        az containerapp update + health check
-
-Pull requests: Only Jobs 1 and 2. No deployment.
+Job 3: terraform     apply → creates/updates all infrastructure
+                     destroy → tears everything down
+                     Outputs all resource names/URLs as job outputs
+                    ↓  (skipped on destroy)
+Job 4: build-and-push  OIDC ACR login (no credentials) + Docker build + push
+                    ↓  (skipped on destroy)
+Job 5: deploy        az containerapp update using names from terraform outputs
+                    ↓  (skipped on destroy)
+Job 6: safety-gate   post-deploy validation using URL from terraform outputs
 ```
 
-### Setting Up CI/CD (One-Time)
+The pipeline **never runs automatically** on push — you trigger it intentionally when you want to deploy or destroy.
 
-After the first `terraform apply`, get the managed identity client ID:
+### One-Time Bootstrap (per subscription)
+
+This is required **once** per Azure subscription before the pipeline can run. It creates the managed identity that GitHub uses to authenticate to Azure. No tools to install — run everything in [Azure Cloud Shell](https://shell.azure.com) (browser-based terminal).
+
+**Step 1 — Open Cloud Shell**
+
+Go to [shell.azure.com](https://shell.azure.com) and select Bash. Make sure you are on the correct subscription:
 
 ```bash
-terraform -chdir=infra output managed_identity_client_id
-# → <managed-identity-client-id>
+az account show --query "{name:name, subscriptionId:id, tenantId:tenantId}" -o table
+# Switch if needed:
+az account set --subscription "your-subscription-name"
 ```
 
-Add these to GitHub (Settings → Variables → Actions):
+**Step 2 — Run the bootstrap (4 commands)**
 
-| Variable | Value |
-|----------|-------|
-| `AZURE_CLIENT_ID` | managed identity client ID from above |
-| `AZURE_TENANT_ID` | your Azure tenant ID |
-| `AZURE_SUBSCRIPTION_ID` | your subscription ID |
-| `AZURE_USER_OBJECT_ID` | `az ad signed-in-user show --query id -o tsv` |
-| `ACR_REGISTRY` | `acraoairagdevimjsi0.azurecr.io` |
-| `CONTAINER_APP_NAME` | `ca-aoairag-dev` |
-| `CONTAINER_APP_RG` | `rg-aoairag-dev` |
-| `CONTAINER_APP_URL` | `https://ca-aoairag-dev....azurecontainerapps.io` |
-| `INGESTION_JOB_NAME` | `job-ingestion-dev` |
+```bash
+RESOURCE_GROUP="rg-aoairag-dev"
+IDENTITY_NAME="id-aoairag-dev"
+GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
 
-Add these to GitHub (Settings → Secrets → Actions):
+# Create resource group and managed identity
+az group create --name $RESOURCE_GROUP --location eastus2
+az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
 
-| Secret | Value |
-|--------|-------|
-| `ACR_USERNAME` | `github-actions-push` (from `az acr token create` output) |
-| `ACR_PASSWORD` | the token password |
-| `RAG_ENDPOINT` | the Container App URL (for safety gate) |
-| `AZURE_OPENAI_ENDPOINT` | for safety gate scoring |
-| `AZURE_OPENAI_CHAT_DEPLOYMENT` | `gpt-5.1` |
+# Trust GitHub Actions OIDC token (your repo + main branch only)
+az identity federated-credential create \
+  --name github-actions \
+  --identity-name $IDENTITY_NAME \
+  --resource-group $RESOURCE_GROUP \
+  --issuer https://token.actions.githubusercontent.com \
+  --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
+  --audiences api://AzureADTokenExchange
 
-**Why variables not secrets for the Azure IDs?**
-Variables are readable in workflow logs. Secrets are masked. Azure tenant IDs, client IDs, and subscription IDs are not sensitive — they appear in many public resources. Passwords and endpoints are sensitive and go in Secrets.
+# Grant Contributor so Terraform can create resources
+az role assignment create \
+  --role Contributor \
+  --assignee $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv) \
+  --scope /subscriptions/$(az account show --query id -o tsv)
+```
 
-### How the Terraform Job Works
+**Step 3 — Get the 3 values for GitHub**
 
-The terraform job runs on every push to main:
+```bash
+echo "AZURE_CLIENT_ID:       $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)"
+echo "AZURE_TENANT_ID:       $(az account show --query tenantId -o tsv)"
+echo "AZURE_SUBSCRIPTION_ID: $(az account show --query id -o tsv)"
+```
+
+**Step 4 — Add to GitHub (Settings → Variables → Actions)**
+
+| Variable | How to get it |
+|---|---|
+| `AZURE_CLIENT_ID` | Output of Step 3 above |
+| `AZURE_TENANT_ID` | Output of Step 3 above |
+| `AZURE_SUBSCRIPTION_ID` | Output of Step 3 above |
+
+That is **all**. No secrets. No ACR credentials. No resource names. No URLs. Nothing else.
+
+Every other value — ACR registry URL, container app name, OpenAI endpoint, deployment names — is read dynamically from `terraform output` at pipeline runtime. When you destroy and recreate infrastructure, all those values update automatically. You never need to touch GitHub settings again.
+
+**Why these 3 values are not security sensitive:**
+- `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` appear in every Azure portal URL and resource ID — they are identifiers, not credentials
+- `AZURE_CLIENT_ID` is a GUID that identifies the managed identity — useless without a valid GitHub OIDC token issued specifically to your repo on your branch. A bad actor with all 3 values still cannot authenticate
+
+### Running the Pipeline
+
+Go to **Actions → "CI / CD" → Run workflow**. Choose:
+
+- **environment:** `dev` (default) or `prod`
+- **action:** `apply` (deploy/update) or `destroy` (tear down)
+
+```
+apply  → runs terraform apply + build + deploy + safety-gate
+destroy → runs terraform destroy only (quality gates still run, nothing deployed)
+```
+
+### What Happens on Destroy
+
+`terraform destroy` removes all Azure application resources:
+- ACR, Container Apps, Azure OpenAI, AI Search, Storage, Document Intelligence, Cosmos DB, Speech, App Insights
+
+The managed identity (`id-aoairag-dev`) is **protected by `prevent_destroy`** in Terraform — it survives. Your 3 GitHub Variables remain valid. The next time you trigger `action=apply`, Terraform recreates everything and the pipeline picks up all new values automatically.
+
+### How the Pipeline Reads Infrastructure Values
+
+The terraform job captures outputs immediately after apply and passes them as job outputs to downstream jobs:
 
 ```yaml
-# .github/workflows/ci.yml (terraform job excerpt)
-- name: Azure login (OIDC — no client secret)
-  uses: azure/login@v2
-  with:
-    client-id: ${{ vars.AZURE_CLIENT_ID }}
-    tenant-id: ${{ vars.AZURE_TENANT_ID }}
-    subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
-- name: Terraform apply
-  working-directory: infra
-  run: terraform apply -auto-approve -var-file="terraform.tfvars"
+# terraform job output capture (from ci.yml)
+echo "acr_registry=$(terraform output -raw container_registry_server)"
+echo "container_app_name=$(terraform output -raw container_app_name)"
+echo "app_url=$(terraform output -raw app_url)"
+# ... etc
 ```
 
-- **First push (Day 1, everything destroyed):** Terraform creates all Azure services in ~15 minutes
-- **Regular pushes (Day 2+):** "No changes. Your infrastructure matches the configuration." — completes in ~30 seconds
-- **Feature flag changed:** Terraform updates only the Container App environment variables — ~1 minute
+Downstream jobs reference them as:
+```yaml
+${{ needs.terraform.outputs.acr_registry }}
+${{ needs.terraform.outputs.app_url }}
+```
 
-The job is skipped when `AZURE_CLIENT_ID` variable is not set, so CI (lint/tests/build) still works before the full CI/CD is configured.
+No manual copy-paste. No GitHub Variables to update. No secrets for resource names.
+
+### Switching Subscriptions
+
+When moving to a different Azure subscription (e.g. from company learning to personal):
+
+1. Run the 4-command bootstrap above on the new subscription
+2. Update the 3 GitHub Variables with the new values
+3. Trigger the pipeline — everything else resolves automatically
+
+### ACR Authentication — No Credentials
+
+The pipeline uses `az acr login --name <registry>` instead of username/password tokens. This works because the pipeline is already authenticated to Azure via OIDC. Docker picks up the ACR credentials from the Azure CLI session — no token created, no token stored, no token to rotate.
 
 ### Pre-Release Safety Audit
 

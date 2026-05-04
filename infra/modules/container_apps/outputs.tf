@@ -2,6 +2,11 @@ output "app_url" {
   value = "https://${azurerm_container_app.backend.ingress[0].fqdn}"
 }
 
+output "app_name" {
+  value       = azurerm_container_app.backend.name
+  description = "Name of the backend Container App."
+}
+
 output "environment_id" {
   value       = azurerm_container_app_environment.main.id
   description = "Shared by the web app and ingestion job — both run in the same environment."

@@ -347,6 +347,61 @@ You will see:
 
 ---
 
+## Step 8 (Optional): Set Up CI/CD
+
+If you want to automate deployments through GitHub Actions, you need a one-time bootstrap — roughly 5 minutes, no tools to install. Everything runs in your browser at [shell.azure.com](https://shell.azure.com).
+
+**What you get after bootstrap:**
+- The pipeline triggers only when you manually choose to run it (never on push)
+- You pick `environment` (dev/prod) and `action` (apply/destroy) each time
+- No credentials, passwords, or resource names stored in GitHub — only 3 non-sensitive identifiers
+- Destroy and recreate infrastructure as many times as you like — pipeline always works without updates
+
+**What you need to set in GitHub (once, never changes):**
+
+| GitHub Variable | Where to find it |
+|---|---|
+| `AZURE_CLIENT_ID` | Output of the bootstrap step below |
+| `AZURE_TENANT_ID` | `az account show --query tenantId -o tsv` |
+| `AZURE_SUBSCRIPTION_ID` | `az account show --query id -o tsv` |
+
+Add these at: **GitHub repo → Settings → Variables → Actions**
+
+**Bootstrap steps** (run in [Azure Cloud Shell](https://shell.azure.com)):
+
+```bash
+RESOURCE_GROUP="rg-aoairag-dev"
+IDENTITY_NAME="id-aoairag-dev"
+GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
+
+az group create --name $RESOURCE_GROUP --location eastus2
+az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
+
+az identity federated-credential create \
+  --name github-actions \
+  --identity-name $IDENTITY_NAME \
+  --resource-group $RESOURCE_GROUP \
+  --issuer https://token.actions.githubusercontent.com \
+  --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
+  --audiences api://AzureADTokenExchange
+
+az role assignment create \
+  --role Contributor \
+  --assignee $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv) \
+  --scope /subscriptions/$(az account show --query id -o tsv)
+
+# Print the 3 values to add to GitHub
+echo "AZURE_CLIENT_ID:       $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)"
+echo "AZURE_TENANT_ID:       $(az account show --query tenantId -o tsv)"
+echo "AZURE_SUBSCRIPTION_ID: $(az account show --query id -o tsv)"
+```
+
+Once those 3 variables are in GitHub, go to **Actions → "CI / CD" → Run workflow** and choose your environment and action. The pipeline handles everything else — infrastructure, Docker builds, deployment, and post-deploy safety validation — with no further setup.
+
+→ Full CI/CD reference: [docs/deployment.md](deployment.md#cicd-pipeline)
+
+---
+
 ## What to Try Next
 
 **Index your own documents:**
@@ -426,6 +481,58 @@ curl http://localhost:8000/health
 This runs the multi-stage Dockerfile build: Node compiles the React app, then Python serves both the API and the compiled frontend as static files. If `docker compose up` succeeds and `/health` returns 200, the Docker build is working correctly.
 
 **Requires:** Docker Desktop installed and running. If Docker is not available, use `az acr build` instead — it builds in Azure without needing local Docker.
+
+---
+
+## Setting Up CI/CD (Optional — One Time)
+
+If you want to use the GitHub Actions pipeline to deploy to Azure, you need to do a one-time bootstrap. This takes about 5 minutes and requires no tools to install — use [Azure Cloud Shell](https://shell.azure.com) in your browser.
+
+**What the pipeline does:**
+- You trigger it manually from GitHub Actions UI, choosing environment (`dev`/`prod`) and action (`apply`/`destroy`)
+- `apply` → runs terraform, builds Docker images, deploys to Container Apps, runs safety gate
+- `destroy` → tears down all Azure resources (managed identity is preserved so you can deploy again)
+
+**What you need in GitHub — only 3 Variables (Settings → Variables → Actions):**
+
+| Variable | Description |
+|---|---|
+| `AZURE_CLIENT_ID` | Managed identity client ID (from bootstrap below) |
+| `AZURE_TENANT_ID` | Your Azure tenant ID |
+| `AZURE_SUBSCRIPTION_ID` | Your subscription ID |
+
+No secrets. No ACR credentials. No resource names. Everything else is read automatically from Terraform at runtime.
+
+**Bootstrap steps (run once in [Azure Cloud Shell](https://shell.azure.com)):**
+
+```bash
+RESOURCE_GROUP="rg-aoairag-dev"
+IDENTITY_NAME="id-aoairag-dev"
+GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"  # ← update this
+
+az group create --name $RESOURCE_GROUP --location eastus2
+az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
+
+az identity federated-credential create \
+  --name github-actions \
+  --identity-name $IDENTITY_NAME \
+  --resource-group $RESOURCE_GROUP \
+  --issuer https://token.actions.githubusercontent.com \
+  --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
+  --audiences api://AzureADTokenExchange
+
+az role assignment create \
+  --role Contributor \
+  --assignee $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv) \
+  --scope /subscriptions/$(az account show --query id -o tsv)
+
+# Print the 3 values to add to GitHub
+echo "AZURE_CLIENT_ID:       $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)"
+echo "AZURE_TENANT_ID:       $(az account show --query tenantId -o tsv)"
+echo "AZURE_SUBSCRIPTION_ID: $(az account show --query id -o tsv)"
+```
+
+Add those 3 values to GitHub and you are done. See [Deployment Guide](deployment.md) for full details.
 
 ---
 

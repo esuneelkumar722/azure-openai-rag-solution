@@ -163,8 +163,12 @@ Open `http://localhost:5173` — the chat interface is ready.
 - Pre-release adversarial audit: Azure AI Foundry AdversarialSimulator generates 50-100 AI-crafted attack prompts
 
 **CI/CD:**
-- 6-job GitHub Actions pipeline: lint → tests → safety gate → terraform → build → deploy
+- 6-job GitHub Actions pipeline (manual trigger): quality gates → terraform → build → deploy → safety gate
+- Choose environment (dev/prod) and action (apply/destroy) at trigger time
 - GitHub OIDC authentication — zero client secrets, no app registration required
+- Only 3 GitHub Variables needed (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`) — set once, never change
+- All resource names and URLs resolved dynamically from `terraform output` — nothing hardcoded in GitHub
+- ACR login via OIDC session — no ACR username or password ever stored
 - Rollback by SHA tag: every image tagged with git commit hash
 
 ---

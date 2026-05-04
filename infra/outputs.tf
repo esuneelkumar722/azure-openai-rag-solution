@@ -51,3 +51,18 @@ output "content_safety_endpoint" {
   value       = try(module.content_safety[0].endpoint, "")
   description = "Azure AI Content Safety endpoint (empty when use_content_safety = false)."
 }
+
+output "container_app_name" {
+  value       = module.container_apps.app_name
+  description = "Name of the backend Container App."
+}
+
+output "ingestion_job_name" {
+  value       = module.ingestion_job.job_name
+  description = "Name of the ingestion Container App Job."
+}
+
+output "openai_chat_deployment" {
+  value       = var.openai_chat_model
+  description = "Azure OpenAI chat deployment name (matches the model name used at deploy time)."
+}

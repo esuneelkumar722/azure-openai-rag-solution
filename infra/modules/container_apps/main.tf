@@ -3,6 +3,14 @@ resource "azurerm_user_assigned_identity" "main" {
   location            = var.location
   resource_group_name = var.resource_group_name
   tags                = var.tags
+
+  # Prevent destroy so the managed identity (and GitHub OIDC trust) survives
+  # `terraform destroy` on the application layer. The 3 GitHub Variables
+  # (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID) remain valid
+  # forever — no updates needed after destroy + recreate cycles.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # ── GitHub OIDC — no service principal or client secret needed ──────────────
