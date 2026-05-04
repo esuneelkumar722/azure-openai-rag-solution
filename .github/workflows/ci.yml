@@ -170,6 +170,7 @@ jobs:
       ingestion_job_name: ${{ steps.tf_outputs.outputs.ingestion_job_name }}
       openai_endpoint: ${{ steps.tf_outputs.outputs.openai_endpoint }}
       openai_deployment: ${{ steps.tf_outputs.outputs.openai_deployment }}
+      ai_project_name: ${{ steps.tf_outputs.outputs.ai_project_name }}
 
     steps:
       - uses: actions/checkout@v4
@@ -280,6 +281,7 @@ jobs:
           echo "ingestion_job_name=$(terraform output -raw ingestion_job_name)"           >> $GITHUB_OUTPUT
           echo "openai_endpoint=$(terraform output -raw openai_endpoint)"                 >> $GITHUB_OUTPUT
           echo "openai_deployment=$(terraform output -raw openai_chat_deployment)"        >> $GITHUB_OUTPUT
+          echo "ai_project_name=$(terraform output -raw ai_project_name)"                 >> $GITHUB_OUTPUT
 
   # ── Job 4: Build & push Docker images to ACR ──────────────────────────────
   # Skipped on destroy — no images to push when tearing down infrastructure.
@@ -392,7 +394,7 @@ jobs:
           cache: pip
 
       - name: Install evaluation dependencies
-        run: pip install "azure-ai-evaluation>=1.9.0" azure-identity httpx python-dotenv
+        run: pip install "azure-ai-evaluation>=1.0.0" azure-identity httpx python-dotenv
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -408,6 +410,8 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ needs.terraform.outputs.container_app_rg }}
+          AZURE_AI_PROJECT_NAME: ${{ needs.terraform.outputs.ai_project_name }}
         run: |
           python evals/safety_evaluate.py \
             --mode manual \

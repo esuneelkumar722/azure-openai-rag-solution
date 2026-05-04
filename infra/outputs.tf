@@ -66,3 +66,8 @@ output "openai_chat_deployment" {
   value       = var.openai_chat_model
   description = "Azure OpenAI chat deployment name (matches the model name used at deploy time)."
 }
+
+output "ai_project_name" {
+  value       = var.use_ai_project ? module.ai_foundry[0].project_name : ""
+  description = "Azure AI Foundry project name for safety evaluation. Empty when use_ai_project=false."
+}

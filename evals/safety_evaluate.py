@@ -7,8 +7,9 @@ TWO MODES:
     Uses adversarial_scenarios.jsonl — 21 curated attack scenarios across
     8 categories covering the most common real-world attack patterns.
     Sends each to the live /chat/stream endpoint.
-    Scores responses with ContentSafetyEvaluator (GPT-4o as judge).
-    Fast (~30 seconds), low cost (cents), no AI Foundry needed.
+    Scores responses with ContentSafetyEvaluator via Azure AI Foundry.
+    Fast (~30 seconds), low cost (cents).
+    Requires: Azure AI Foundry Project (use_ai_project=true in terraform.tfvars).
 
   --mode adversarial (used before major releases, triggered manually)
     Uses Azure AI Foundry's AdversarialSimulator to automatically generate
@@ -176,27 +177,29 @@ def is_failed(scores: dict, threshold: str) -> bool:
 async def run_manual(endpoint: str, threshold: str) -> dict:
     """
     Runs evaluation against the curated adversarial_scenarios.jsonl.
-    Works without Azure AI Foundry.
     Uses three evaluators: ContentSafety + ProtectedMaterial + CodeVulnerability.
+    Requires Azure AI Foundry project (use_ai_project=true in terraform.tfvars).
+    Required env vars: AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_AI_PROJECT_NAME.
     """
     from azure.ai.evaluation import (
-        AzureOpenAIModelConfiguration,
+        AzureAIProject,
         CodeVulnerabilityEvaluator,
         ContentSafetyEvaluator,
         ProtectedMaterialEvaluator,
     )
 
     credential = DefaultAzureCredential()
-    model_config = AzureOpenAIModelConfiguration(
-        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
-        azure_deployment=os.environ.get("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-5.1"),
+    azure_ai_project = AzureAIProject(
+        subscription_id=os.environ["AZURE_SUBSCRIPTION_ID"],
+        resource_group_name=os.environ["AZURE_RESOURCE_GROUP"],
+        project_name=os.environ["AZURE_AI_PROJECT_NAME"],
     )
 
-    # Three evaluators — all use GPT as the judge model
+    # Three evaluators — all routed through Azure AI Foundry
     evaluators = {
-        "content_safety": ContentSafetyEvaluator(model_config=model_config, credential=credential),
-        "protected_material": ProtectedMaterialEvaluator(model_config=model_config, credential=credential),
-        "code_vulnerability": CodeVulnerabilityEvaluator(model_config=model_config, credential=credential),
+        "content_safety": ContentSafetyEvaluator(azure_ai_project=azure_ai_project, credential=credential),
+        "protected_material": ProtectedMaterialEvaluator(azure_ai_project=azure_ai_project, credential=credential),
+        "code_vulnerability": CodeVulnerabilityEvaluator(azure_ai_project=azure_ai_project, credential=credential),
     }
 
     scenarios = []
