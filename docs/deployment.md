@@ -406,13 +406,14 @@ az account set --subscription "your-subscription-name"
 ```bash
 RESOURCE_GROUP="rg-aoairag-dev"
 IDENTITY_NAME="id-aoairag-dev"
+STATE_STORAGE="staoairagdev5vqomw"           # Terraform backend storage (from infra/providers.tf)
 GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
 
-# Create resource group and managed identity
+# 1 — Resource group + managed identity
 az group create --name $RESOURCE_GROUP --location eastus2
 az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
 
-# Trust GitHub Actions OIDC token (your repo + main branch only)
+# 2 — Federated credential (trusts only your repo + main branch)
 az identity federated-credential create \
   --name github-actions \
   --identity-name $IDENTITY_NAME \
@@ -421,31 +422,55 @@ az identity federated-credential create \
   --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
   --audiences api://AzureADTokenExchange
 
-# Grant Contributor so Terraform can create resources
+# 3 — Contributor role (Terraform needs this to create all resources)
+PRINCIPAL_ID=$(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv)
+SUB_ID=$(az account show --query id -o tsv)
 az role assignment create \
   --role Contributor \
-  --assignee $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv) \
-  --scope /subscriptions/$(az account show --query id -o tsv)
+  --assignee $PRINCIPAL_ID \
+  --scope /subscriptions/$SUB_ID
+
+# 4 — Terraform backend storage (meta-infrastructure — created here once, NOT by Terraform)
+az storage account create \
+  --name $STATE_STORAGE \
+  --resource-group $RESOURCE_GROUP \
+  --sku Standard_LRS \
+  --allow-blob-public-access false \
+  --min-tls-version TLS1_2
+az storage container create --name tfstate --account-name $STATE_STORAGE --auth-mode login
+
+# 5 — Storage Blob Data Contributor (needed for use_azuread_auth in providers.tf)
+SA_ID=$(az storage account show --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --query id -o tsv)
+az role assignment create --role "Storage Blob Data Contributor" --assignee $PRINCIPAL_ID --scope $SA_ID
 ```
 
 > **PowerShell** (if Cloud Shell opened in PowerShell mode):
 
 ```powershell
-$RESOURCE_GROUP = "rg-aoairag-dev"
-$IDENTITY_NAME  = "id-aoairag-dev"
-$GITHUB_REPO    = "YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
+$RESOURCE_GROUP  = "rg-aoairag-dev"
+$IDENTITY_NAME   = "id-aoairag-dev"
+$STATE_STORAGE   = "staoairagdev5vqomw"           # Terraform backend storage (from infra/providers.tf)
+$GITHUB_REPO     = "YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
 
-# Create resource group and managed identity
+# 1 — Resource group + managed identity
 az group create --name $RESOURCE_GROUP --location eastus2
 az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
 
-# Trust GitHub Actions OIDC token (your repo + main branch only)
+# 2 — Federated credential
 az identity federated-credential create --name github-actions --identity-name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --issuer https://token.actions.githubusercontent.com --subject "repo:${GITHUB_REPO}:ref:refs/heads/main" --audiences api://AzureADTokenExchange
 
-# Grant Contributor so Terraform can create resources
+# 3 — Contributor role
 $PRINCIPAL_ID = az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv
 $SUB_ID       = az account show --query id -o tsv
 az role assignment create --role Contributor --assignee $PRINCIPAL_ID --scope /subscriptions/$SUB_ID
+
+# 4 — Terraform backend storage
+az storage account create --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --sku Standard_LRS --allow-blob-public-access false --min-tls-version TLS1_2
+az storage container create --name tfstate --account-name $STATE_STORAGE --auth-mode login
+
+# 5 — Storage Blob Data Contributor role
+$SA_ID = az storage account show --name $STATE_STORAGE --resource-group $RESOURCE_GROUP --query id -o tsv
+az role assignment create --role "Storage Blob Data Contributor" --assignee $PRINCIPAL_ID --scope $SA_ID
 ```
 
 **Step 3 — Get the 3 values for GitHub**

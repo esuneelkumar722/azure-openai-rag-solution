@@ -187,6 +187,23 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Preflight — verify Terraform backend storage exists
+        run: |
+          # The backend storage account is meta-infrastructure — created once by the
+          # bootstrap script (same step as managed identity), NOT auto-created here.
+          # If it is missing, re-run the bootstrap from Azure Cloud Shell.
+          RG=$(grep 'resource_group_name'  infra/providers.tf | head -1 | sed 's/.*= *"\(.*\)".*/\1/')
+          SA=$(grep 'storage_account_name' infra/providers.tf | head -1 | sed 's/.*= *"\(.*\)".*/\1/')
+          if ! az storage account show --name "$SA" --resource-group "$RG" --output none 2>/dev/null; then
+            echo "❌ Terraform backend storage account '$SA' not found in resource group '$RG'."
+            echo ""
+            echo "   The backend storage account must be created once by the bootstrap script"
+            echo "   before the pipeline can run. Open Azure Cloud Shell (shell.azure.com)"
+            echo "   and re-run the bootstrap commands from docs/deployment.md."
+            exit 1
+          fi
+          echo "✅ Backend storage account '$SA' exists."
+
       - name: Terraform init
         working-directory: infra
         env:
