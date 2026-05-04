@@ -128,6 +128,8 @@ locals {
 
 When you change `use_chat_history_cosmos = true` in `terraform.tfvars` and run `terraform apply`, the Container App's environment variables are updated to include the Cosmos account name and set `USE_CHAT_HISTORY_COSMOS=true`. The application picks up the new configuration on next startup — no rebuild needed.
 
+> **CI pipeline:** Feature flags are controlled via GitHub Environment Variables (not hardcoded in the pipeline). See [Feature Flags in CI](#feature-flags-in-ci) for details.
+
 ---
 
 ## First-Time Deployment (Bootstrap)
@@ -617,6 +619,29 @@ terraform apply
 ```
 
 The application configuration is automatically updated. No rebuild or redeployment needed for configuration changes — only code changes require a new Docker image.
+
+---
+
+## Feature Flags in CI
+
+Feature flags in `variables-feature-flags.tf` default to `false`. When running locally you set them in the gitignored `terraform.tfvars`. In the CI pipeline they are read from **GitHub Environment Variables** — the same `dev`/`prod` environment where `AZURE_CLIENT_ID` lives.
+
+This means each environment independently controls which features are on. A flag not set in GitHub Variables falls back to its terraform default (`false` for most flags).
+
+**Add these to your `dev` GitHub Environment** (Settings → Environments → dev → Variables):
+
+| Variable | Value | What it enables |
+|---|---|---|
+| `TF_USE_USER_UPLOAD` | `true` | Upload button in the UI |
+| `TF_USE_SPEECH_INPUT` | `true` | Microphone / speech-to-text |
+| `TF_USE_SPEECH_OUTPUT` | `true` | Read-aloud / text-to-speech |
+| `TF_USE_LANGUAGE_PICKER` | `true` | Language selector |
+| `TF_USE_AI_PROJECT` | `true` | AI Foundry project (required for safety evaluation) |
+| `TF_USE_CONTENT_SAFETY` | `true` | Content Safety input/output filtering |
+| `TF_USE_CHAT_HISTORY_COSMOS` | `true` | Persist chat history in Cosmos DB |
+| `TF_USE_SEMANTIC_CACHE` | `true` | Semantic response caching |
+
+Flags not in this table (`use_authentication`, `use_multimodal`, `use_integrated_vectorization`, etc.) require additional setup before enabling — see their descriptions in `infra/variables-feature-flags.tf`.
 
 ---
 
