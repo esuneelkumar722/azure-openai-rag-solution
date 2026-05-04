@@ -240,6 +240,7 @@ jobs:
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
+          TF_VAR_use_ai_project: "true"
         run: terraform apply -refresh-only -auto-approve || true
 
       - name: Terraform apply
@@ -251,6 +252,7 @@ jobs:
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
+          TF_VAR_use_ai_project: "true"
         run: terraform apply -auto-approve
 
       - name: Terraform destroy
@@ -262,6 +264,7 @@ jobs:
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
+          TF_VAR_use_ai_project: "true"
         run: terraform destroy -auto-approve
 
       - name: Capture terraform outputs
