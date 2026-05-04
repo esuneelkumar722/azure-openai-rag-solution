@@ -324,7 +324,13 @@ jobs:
     runs-on: ubuntu-latest
     needs: [terraform, build-and-push]
     if: github.event.inputs.action == 'apply'
-    environment: production
+    # GitHub Environment — name matches the pipeline input (dev or prod).
+    # Each environment needs a federated credential on the bootstrap identity:
+    #   subject: repo:<owner>/<repo>:environment:dev
+    #   subject: repo:<owner>/<repo>:environment:prod
+    # Create environments in: GitHub repo → Settings → Environments
+    # Add required reviewers to 'prod' for manual approval gate before production deploys.
+    environment: ${{ github.event.inputs.environment }}
 
     steps:
       - name: Azure login (OIDC)

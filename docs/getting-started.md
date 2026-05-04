@@ -385,14 +385,34 @@ GITHUB_REPO="YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
 az group create --name $RESOURCE_GROUP --location eastus2
 az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
 
-# 2 — Federated credential (trusts only your repo + main branch)
+# 2 — Federated credentials
+# One for the terraform/build jobs (ref:refs/heads/main)
+# One per GitHub Environment used in the deploy job
 az identity federated-credential create \
-  --name github-actions \
+  --name github-actions-main \
   --identity-name $IDENTITY_NAME \
   --resource-group $RESOURCE_GROUP \
   --issuer https://token.actions.githubusercontent.com \
   --subject repo:${GITHUB_REPO}:ref:refs/heads/main \
   --audiences api://AzureADTokenExchange
+
+# dev environment (required — deploy job uses environment:dev)
+az identity federated-credential create \
+  --name github-actions-env-dev \
+  --identity-name $IDENTITY_NAME \
+  --resource-group $RESOURCE_GROUP \
+  --issuer https://token.actions.githubusercontent.com \
+  --subject repo:${GITHUB_REPO}:environment:dev \
+  --audiences api://AzureADTokenExchange
+
+# prod environment (add when you want to enable prod deployments)
+# az identity federated-credential create \
+#   --name github-actions-env-prod \
+#   --identity-name $IDENTITY_NAME \
+#   --resource-group $RESOURCE_GROUP \
+#   --issuer https://token.actions.githubusercontent.com \
+#   --subject repo:${GITHUB_REPO}:environment:prod \
+#   --audiences api://AzureADTokenExchange
 
 # 3 — Contributor role (Terraform needs this to create all resources)
 PRINCIPAL_ID=$(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv)
@@ -442,8 +462,14 @@ $GITHUB_REPO     = "YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← upda
 az group create --name $RESOURCE_GROUP --location eastus2
 az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
 
-# 2 — Federated credential
-az identity federated-credential create --name github-actions --identity-name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --issuer https://token.actions.githubusercontent.com --subject "repo:${GITHUB_REPO}:ref:refs/heads/main" --audiences api://AzureADTokenExchange
+# 2 — Federated credentials
+az identity federated-credential create --name github-actions-main --identity-name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --issuer https://token.actions.githubusercontent.com --subject "repo:${GITHUB_REPO}:ref:refs/heads/main" --audiences api://AzureADTokenExchange
+
+# dev environment (required — deploy job uses environment:dev)
+az identity federated-credential create --name github-actions-env-dev --identity-name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --issuer https://token.actions.githubusercontent.com --subject "repo:${GITHUB_REPO}:environment:dev" --audiences api://AzureADTokenExchange
+
+# prod environment — uncomment when you want to enable prod deployments:
+# az identity federated-credential create --name github-actions-env-prod --identity-name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --issuer https://token.actions.githubusercontent.com --subject "repo:${GITHUB_REPO}:environment:prod" --audiences api://AzureADTokenExchange
 
 # 3 — Contributor role
 $PRINCIPAL_ID = az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv
