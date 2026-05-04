@@ -391,7 +391,7 @@ This is required **once** per Azure subscription before the pipeline can run. It
 
 **Step 1 — Open Cloud Shell**
 
-Go to [shell.azure.com](https://shell.azure.com) and select Bash. Make sure you are on the correct subscription:
+Go to [shell.azure.com](https://shell.azure.com). You can use either **Bash** or **PowerShell** — both work. Make sure you are on the correct subscription:
 
 ```bash
 az account show --query "{name:name, subscriptionId:id, tenantId:tenantId}" -o table
@@ -399,7 +399,9 @@ az account show --query "{name:name, subscriptionId:id, tenantId:tenantId}" -o t
 az account set --subscription "your-subscription-name"
 ```
 
-**Step 2 — Run the bootstrap (4 commands)**
+**Step 2 — Run the bootstrap**
+
+> **Bash:**
 
 ```bash
 RESOURCE_GROUP="rg-aoairag-dev"
@@ -426,12 +428,45 @@ az role assignment create \
   --scope /subscriptions/$(az account show --query id -o tsv)
 ```
 
+> **PowerShell** (if Cloud Shell opened in PowerShell mode):
+
+```powershell
+$RESOURCE_GROUP = "rg-aoairag-dev"
+$IDENTITY_NAME  = "id-aoairag-dev"
+$GITHUB_REPO    = "YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
+
+# Create resource group and managed identity
+az group create --name $RESOURCE_GROUP --location eastus2
+az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
+
+# Trust GitHub Actions OIDC token (your repo + main branch only)
+az identity federated-credential create --name github-actions --identity-name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --issuer https://token.actions.githubusercontent.com --subject "repo:${GITHUB_REPO}:ref:refs/heads/main" --audiences api://AzureADTokenExchange
+
+# Grant Contributor so Terraform can create resources
+$PRINCIPAL_ID = az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv
+$SUB_ID       = az account show --query id -o tsv
+az role assignment create --role Contributor --assignee $PRINCIPAL_ID --scope /subscriptions/$SUB_ID
+```
+
 **Step 3 — Get the 3 values for GitHub**
+
+> **Bash:**
 
 ```bash
 echo "AZURE_CLIENT_ID:       $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)"
 echo "AZURE_TENANT_ID:       $(az account show --query tenantId -o tsv)"
 echo "AZURE_SUBSCRIPTION_ID: $(az account show --query id -o tsv)"
+```
+
+> **PowerShell:**
+
+```powershell
+$CLIENT_ID = az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv
+$TENANT_ID = az account show --query tenantId -o tsv
+$SUB_ID    = az account show --query id -o tsv
+Write-Host "AZURE_CLIENT_ID:       $CLIENT_ID"
+Write-Host "AZURE_TENANT_ID:       $TENANT_ID"
+Write-Host "AZURE_SUBSCRIPTION_ID: $SUB_ID"
 ```
 
 **Step 4 — Add to GitHub (Settings → Variables → Actions)**

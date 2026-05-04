@@ -371,7 +371,9 @@ If you want to automate deployments through GitHub Actions, you need a one-time 
 
 Add these at: **GitHub repo → Settings → Variables → Actions**
 
-**Bootstrap steps** (run in [Azure Cloud Shell](https://shell.azure.com)):
+**Bootstrap steps** — choose your Cloud Shell shell type:
+
+> **Bash** (default — select Bash when opening Cloud Shell):
 
 ```bash
 RESOURCE_GROUP="rg-aoairag-dev"
@@ -398,6 +400,30 @@ az role assignment create \
 echo "AZURE_CLIENT_ID:       $(az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv)"
 echo "AZURE_TENANT_ID:       $(az account show --query tenantId -o tsv)"
 echo "AZURE_SUBSCRIPTION_ID: $(az account show --query id -o tsv)"
+```
+
+> **PowerShell** (if your Cloud Shell defaults to PowerShell):
+
+```powershell
+$RESOURCE_GROUP = "rg-aoairag-dev"
+$IDENTITY_NAME  = "id-aoairag-dev"
+$GITHUB_REPO    = "YOUR_GITHUB_USERNAME/azure-openai-rag-solution"   # ← update this
+
+az group create --name $RESOURCE_GROUP --location eastus2
+az identity create --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --location eastus2
+
+az identity federated-credential create --name github-actions --identity-name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --issuer https://token.actions.githubusercontent.com --subject "repo:${GITHUB_REPO}:ref:refs/heads/main" --audiences api://AzureADTokenExchange
+
+$PRINCIPAL_ID = az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query principalId -o tsv
+$SUB_ID       = az account show --query id -o tsv
+az role assignment create --role Contributor --assignee $PRINCIPAL_ID --scope /subscriptions/$SUB_ID
+
+# Print the 3 values to add to GitHub
+$CLIENT_ID = az identity show --name $IDENTITY_NAME --resource-group $RESOURCE_GROUP --query clientId -o tsv
+$TENANT_ID = az account show --query tenantId -o tsv
+Write-Host "AZURE_CLIENT_ID:       $CLIENT_ID"
+Write-Host "AZURE_TENANT_ID:       $TENANT_ID"
+Write-Host "AZURE_SUBSCRIPTION_ID: $SUB_ID"
 ```
 
 Once those 3 variables are in GitHub, go to **Actions → "CI / CD" → Run workflow** and choose your environment and action. The pipeline handles everything else — infrastructure, Docker builds, deployment, and post-deploy safety validation — with no further setup.
