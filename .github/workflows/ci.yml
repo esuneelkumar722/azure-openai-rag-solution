@@ -241,16 +241,16 @@ jobs:
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
           # Feature flags — set these as Variables in the GitHub Environment (Settings → Environments → dev).
-          # Flags not set here fall back to the defaults in variables-feature-flags.tf (most default false).
-          # Only set flags you consciously want on for this environment.
-          TF_VAR_use_ai_project:       ${{ vars.TF_USE_AI_PROJECT }}
-          TF_VAR_use_user_upload:      ${{ vars.TF_USE_USER_UPLOAD }}
-          TF_VAR_use_speech_input:     ${{ vars.TF_USE_SPEECH_INPUT }}
-          TF_VAR_use_speech_output:    ${{ vars.TF_USE_SPEECH_OUTPUT }}
-          TF_VAR_use_language_picker:  ${{ vars.TF_USE_LANGUAGE_PICKER }}
-          TF_VAR_use_content_safety:   ${{ vars.TF_USE_CONTENT_SAFETY }}
-          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS }}
-          TF_VAR_use_semantic_cache:   ${{ vars.TF_USE_SEMANTIC_CACHE }}
+          # vars.* resolves to empty string when not set; the || 'false' fallback ensures Terraform always
+          # receives a valid bool string. Flags not in the GitHub Environment default to false.
+          TF_VAR_use_ai_project:          ${{ vars.TF_USE_AI_PROJECT          || 'false' }}
+          TF_VAR_use_user_upload:         ${{ vars.TF_USE_USER_UPLOAD         || 'false' }}
+          TF_VAR_use_speech_input:        ${{ vars.TF_USE_SPEECH_INPUT        || 'false' }}
+          TF_VAR_use_speech_output:       ${{ vars.TF_USE_SPEECH_OUTPUT       || 'false' }}
+          TF_VAR_use_language_picker:     ${{ vars.TF_USE_LANGUAGE_PICKER     || 'false' }}
+          TF_VAR_use_content_safety:      ${{ vars.TF_USE_CONTENT_SAFETY      || 'false' }}
+          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS || 'false' }}
+          TF_VAR_use_semantic_cache:      ${{ vars.TF_USE_SEMANTIC_CACHE      || 'false' }}
         run: terraform apply -refresh-only -auto-approve || true
 
       - name: Terraform apply
@@ -262,14 +262,14 @@ jobs:
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
-          TF_VAR_use_ai_project:       ${{ vars.TF_USE_AI_PROJECT }}
-          TF_VAR_use_user_upload:      ${{ vars.TF_USE_USER_UPLOAD }}
-          TF_VAR_use_speech_input:     ${{ vars.TF_USE_SPEECH_INPUT }}
-          TF_VAR_use_speech_output:    ${{ vars.TF_USE_SPEECH_OUTPUT }}
-          TF_VAR_use_language_picker:  ${{ vars.TF_USE_LANGUAGE_PICKER }}
-          TF_VAR_use_content_safety:   ${{ vars.TF_USE_CONTENT_SAFETY }}
-          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS }}
-          TF_VAR_use_semantic_cache:   ${{ vars.TF_USE_SEMANTIC_CACHE }}
+          TF_VAR_use_ai_project:          ${{ vars.TF_USE_AI_PROJECT          || 'false' }}
+          TF_VAR_use_user_upload:         ${{ vars.TF_USE_USER_UPLOAD         || 'false' }}
+          TF_VAR_use_speech_input:        ${{ vars.TF_USE_SPEECH_INPUT        || 'false' }}
+          TF_VAR_use_speech_output:       ${{ vars.TF_USE_SPEECH_OUTPUT       || 'false' }}
+          TF_VAR_use_language_picker:     ${{ vars.TF_USE_LANGUAGE_PICKER     || 'false' }}
+          TF_VAR_use_content_safety:      ${{ vars.TF_USE_CONTENT_SAFETY      || 'false' }}
+          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS || 'false' }}
+          TF_VAR_use_semantic_cache:      ${{ vars.TF_USE_SEMANTIC_CACHE      || 'false' }}
         run: terraform apply -auto-approve
 
       - name: Terraform destroy
@@ -281,14 +281,14 @@ jobs:
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
-          TF_VAR_use_ai_project:       ${{ vars.TF_USE_AI_PROJECT }}
-          TF_VAR_use_user_upload:      ${{ vars.TF_USE_USER_UPLOAD }}
-          TF_VAR_use_speech_input:     ${{ vars.TF_USE_SPEECH_INPUT }}
-          TF_VAR_use_speech_output:    ${{ vars.TF_USE_SPEECH_OUTPUT }}
-          TF_VAR_use_language_picker:  ${{ vars.TF_USE_LANGUAGE_PICKER }}
-          TF_VAR_use_content_safety:   ${{ vars.TF_USE_CONTENT_SAFETY }}
-          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS }}
-          TF_VAR_use_semantic_cache:   ${{ vars.TF_USE_SEMANTIC_CACHE }}
+          TF_VAR_use_ai_project:          ${{ vars.TF_USE_AI_PROJECT          || 'false' }}
+          TF_VAR_use_user_upload:         ${{ vars.TF_USE_USER_UPLOAD         || 'false' }}
+          TF_VAR_use_speech_input:        ${{ vars.TF_USE_SPEECH_INPUT        || 'false' }}
+          TF_VAR_use_speech_output:       ${{ vars.TF_USE_SPEECH_OUTPUT       || 'false' }}
+          TF_VAR_use_language_picker:     ${{ vars.TF_USE_LANGUAGE_PICKER     || 'false' }}
+          TF_VAR_use_content_safety:      ${{ vars.TF_USE_CONTENT_SAFETY      || 'false' }}
+          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS || 'false' }}
+          TF_VAR_use_semantic_cache:      ${{ vars.TF_USE_SEMANTIC_CACHE      || 'false' }}
         run: terraform destroy -auto-approve
 
       - name: Capture terraform outputs
