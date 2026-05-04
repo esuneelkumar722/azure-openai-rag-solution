@@ -351,11 +351,15 @@ You will see:
 
 If you want to automate deployments through GitHub Actions, you need a one-time bootstrap — roughly 5 minutes, no tools to install. Everything runs in your browser at [shell.azure.com](https://shell.azure.com).
 
+> **If you cloned or forked this repo:** The original author's GitHub Variables are private to their repository — you cannot see or use them. You must run the bootstrap below with **your own Azure subscription** to get your own 3 values and add them to **your fork's** GitHub settings. This is a one-time step and takes about 5 minutes.
+
 **What you get after bootstrap:**
 - The pipeline triggers only when you manually choose to run it (never on push)
 - You pick `environment` (dev/prod) and `action` (apply/destroy) each time
 - No credentials, passwords, or resource names stored in GitHub — only 3 non-sensitive identifiers
-- Destroy and recreate infrastructure as many times as you like — pipeline always works without updates
+- Run `action=destroy` to tear down all Azure services to save cost — the 3 GitHub Variables remain valid, managed identity survives
+- Run `action=apply` again at any time to recreate everything — no GitHub updates needed
+- If you later move to a different Azure subscription: run bootstrap again on the new subscription, update the 3 values
 
 **What you need to set in GitHub (once, never changes):**
 

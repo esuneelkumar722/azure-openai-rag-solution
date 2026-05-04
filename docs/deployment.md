@@ -489,13 +489,19 @@ ${{ needs.terraform.outputs.app_url }}
 
 No manual copy-paste. No GitHub Variables to update. No secrets for resource names.
 
+### New Developer / Fork
+
+If you cloned or forked this repo, the original author's GitHub Variables are private to their repository — you have no access to them. You must run the full bootstrap with **your own Azure subscription** to get your own 3 values, then add them to **your fork's** GitHub settings (Settings → Variables → Actions). Everything else works identically.
+
 ### Switching Subscriptions
 
-When moving to a different Azure subscription (e.g. from company learning to personal):
+When moving to a different Azure subscription (e.g. from company learning subscription to personal):
 
-1. Run the 4-command bootstrap above on the new subscription
+1. Run the 4-command bootstrap on the new subscription
 2. Update the 3 GitHub Variables with the new values
 3. Trigger the pipeline — everything else resolves automatically
+
+**Note:** If you ran `terraform destroy` on the old subscription before switching, that is fine — the pipeline on the new subscription starts fresh with `action=apply` and creates a completely independent set of resources.
 
 ### ACR Authentication — No Credentials
 
