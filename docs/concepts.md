@@ -486,6 +486,51 @@ Enable with `USE_CRAG=true`. Tune the threshold with `CRAG_MIN_SCORE` (default 0
 
 ---
 
+## Multi-Query RAG
+
+Vector search uses a single query embedding — one point in 3072-dimensional space. This single point reaches documents whose vocabulary closely matches the query phrasing. Documents that express the same concept with different words sit in a slightly different region of the space and may not appear in top-K results, even with semantic search.
+
+Multi-query addresses this by generating N alternative phrasings of the same question, running a parallel search for each, and fusing all result sets with Reciprocal Rank Fusion:
+
+```
+Query: "What are the dental benefits?"
+
+Variation 1: "oral health care coverage options"
+Variation 2: "teeth cleaning orthodontic insurance plan"
+Variation 3: "dental insurance covered under health policy"
+
+→ 4 parallel searches → documents from different vocabulary clusters
+→ RRF fusion: docs appearing in multiple result sets get boosted scores
+```
+
+**Reciprocal Rank Fusion** scores each document based on its rank position across all result lists: `score(doc) = Σ 1 / (60 + rank + 1)`. A document that ranks 2nd in two different result lists scores higher than a document that ranks 1st in only one. This combines recall from diverse queries with precision from consistent ranking.
+
+When HyDE is also enabled, the HyDE embedding is applied to the original query only. The N variations use direct embedding — this avoids N extra LLM calls while still casting a wider retrieval net.
+
+---
+
+## Prompt Caching and Prompt Structure
+
+Azure OpenAI automatically caches the attention computation for repeated prompt prefixes. When the beginning of a request matches a previous request, those tokens do not need to be re-computed — reducing cost and latency for cached portions.
+
+For this to work, the beginning of the prompt must be stable across requests. The system prompt is split into two separate messages:
+
+```
+Message 1 (always identical):
+  "You are an intelligent assistant... Answer from sources only..."
+
+Message 2 (changes every request):
+  "SOURCES:
+   [1]: The dental plan covers cleanings and fillings...
+   [2]: Orthodontic coverage requires pre-authorisation..."
+```
+
+Message 1 is a stable prefix that Azure OpenAI can cache across requests. Message 2 changes with every retrieval — it cannot be cached but the static instructions before it can be.
+
+For single-turn requests with short system instructions (~100 tokens), the caching benefit is limited — Azure requires at least 1024 tokens before the cached prefix activates. The benefit grows with longer system prompts, longer conversation history, and multi-turn sessions where the early turns accumulate into a cacheable prefix.
+
+---
+
 ## Contextual Retrieval
 
 When a chunk is embedded in isolation, the embedding captures only the text in that 128–512 token window. Context from the surrounding document — which section it belongs to, what entity is being described, what period it covers — is lost. This causes three retrieval problems:

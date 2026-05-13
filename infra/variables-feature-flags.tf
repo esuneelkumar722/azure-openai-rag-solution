@@ -117,6 +117,24 @@ variable "content_safety_block_threshold" {
 
 # ── Advanced RAG feature flags ────────────────────────────────────────────────
 
+variable "use_multi_query" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Generates N alternative query phrasings and runs parallel searches, fusing results
+    with Reciprocal Rank Fusion. Catches documents that synonym-heavy vocabulary prevents
+    a single query vector from reaching. N is controlled by multi_query_count (default 3).
+    Pairs well with HyDE — HyDE improves the original query vector; multi-query diversifies
+    the search directions.
+  EOT
+}
+
+variable "multi_query_count" {
+  type        = number
+  default     = 3
+  description = "Number of alternative query variations to generate when use_multi_query=true."
+}
+
 variable "use_parent_child_chunking" {
   type        = bool
   default     = false

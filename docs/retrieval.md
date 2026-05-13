@@ -59,6 +59,13 @@ User types: "What dental coverage is included in the health plans?"
                                       embed it → use vector for search
                                       Hypothetical discarded after embedding
                                            │
+                                      Step 3c: Multi-Query (optional)
+                                      (rag/multi_query.py)
+                                      Generate N query variations →
+                                      N parallel searches → RRF fusion
+                                      HyDE embedding reused for original
+                                      query only
+                                           │
                                       Step 4: Hybrid retrieval
                                       (rag/retriever.py)
                                       BM25 uses original query
@@ -393,6 +400,42 @@ results.append(SearchResult(
     reranker_score=doc.get("@search.reranker_score"),  # semantic ranker score (0-4)
 ))
 ```
+
+---
+
+## Step 3c: Multi-Query RAG (Optional — `rag/multi_query.py`)
+
+When `USE_MULTI_QUERY=true`, this step runs after query rewriting (and HyDE, if enabled), before retrieval.
+
+**The problem it solves:** A single query embedding points in one direction in 3072-dimensional space. Documents whose vocabulary is different from your query phrasing sit in a slightly different region and may not surface in the top-K results — even with semantic search. BM25 also only matches the original query's keywords.
+
+Multi-query generates N alternative phrasings using the LLM (default 3), runs a parallel search for each, and fuses all result sets using Reciprocal Rank Fusion.
+
+```
+"What are the dental benefits?"
+    ↓ MultiQueryGenerator generates 3 variations:
+  "oral health care coverage options"
+  "teeth cleaning orthodontic insurance plan"
+  "dental insurance covered under health policy"
+
+    ↓ 4 parallel searches (original + 3 variations)
+
+    ↓ RRF fusion:
+  doc_A appears at rank 1 in query 1, rank 3 in query 2 → high fused score
+  doc_B appears at rank 2 in query 3 only             → lower fused score
+
+    ↓ Top-K unique results returned
+```
+
+**RRF formula:** `score(doc) = Σ_per_query  1 / (60 + rank_in_list + 1)`
+
+Documents that surface across multiple query variations accumulate higher fused scores. The k=60 constant prevents any single very-high-ranked result from dominating.
+
+**Interaction with HyDE:** When both are enabled, the HyDE embedding is used for the original query only. The N variations use direct embedding — this avoids N extra LLM calls while still benefiting from improved original query direction.
+
+**When to enable:** Most beneficial for short queries, domain-specific corpora with varied terminology, and queries where users may not know the exact vocabulary the documents use. Less necessary when document vocabulary is consistent or when HyDE is already enabled (HyDE improves the original query direction; multi-query diversifies search directions).
+
+**Cost:** One extra LLM call for variation generation + N extra Azure AI Search calls. At negligible cost per query.
 
 ---
 

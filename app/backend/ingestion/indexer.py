@@ -163,6 +163,61 @@ async def upsert_chunks(
         )
 
 
+async def create_versioned_index(
+    index_client: SearchIndexClient,
+    base_name: str,
+    suffix: str | None = None,
+) -> str:
+    """
+    Creates a new physical index named '{base_name}-{suffix}' with the current schema.
+    suffix defaults to today's date (YYYYMMDD) so names are self-documenting.
+    Returns the new index name.
+
+    Used by the blue-green migration script to create a shadow index before
+    traffic is switched over via an alias update.
+    """
+    from datetime import date
+    versioned_name = f"{base_name}-{suffix or date.today().strftime('%Y%m%d')}"
+    await ensure_index(index_client, versioned_name)
+    logger.info("Created versioned index '%s'.", versioned_name)
+    return versioned_name
+
+
+async def ensure_alias(
+    index_client: SearchIndexClient,
+    alias_name: str,
+    target_index: str,
+) -> None:
+    """
+    Creates or updates an Azure AI Search alias pointing to target_index.
+
+    After creating the alias, the app can use alias_name as the index name
+    and schema migrations become a single atomic alias swap — no config change needed.
+
+    Azure AI Search treats alias names identically to physical index names in
+    SDK calls, so no code changes are required in the application after setup.
+    """
+    from azure.search.documents.indexes.models import SearchAlias
+    alias = SearchAlias(name=alias_name, indexes=[target_index])
+    await index_client.create_or_update_alias(alias)
+    logger.info("Alias '%s' → '%s'.", alias_name, target_index)
+
+
+async def get_alias_target(
+    index_client: SearchIndexClient,
+    alias_name: str,
+) -> str | None:
+    """
+    Returns the physical index name that alias_name points to.
+    Returns None if the name is a physical index (not an alias) or does not exist.
+    """
+    try:
+        alias = await index_client.get_alias(alias_name)
+        return alias.indexes[0] if alias.indexes else None
+    except Exception:
+        return None
+
+
 async def delete_chunks_by_title(search_client: SearchClient, title: str) -> int:
     """
     Removes all indexed chunks whose title field matches the given filename.

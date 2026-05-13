@@ -1,5 +1,12 @@
 
-from ingestion.chunker import _ENCODING, MAX_CHUNK_TOKENS, OVERLAP_TOKENS, chunk_pages
+from ingestion.chunker import (
+    CHILD_CHUNK_TOKENS,
+    PARENT_CHUNK_TOKENS,
+    _ENCODING,
+    MAX_CHUNK_TOKENS,
+    OVERLAP_TOKENS,
+    chunk_pages,
+)
 from ingestion.models import DocumentPage
 
 
@@ -67,3 +74,49 @@ def test_same_doc_id_produces_same_chunk_ids():
     chunks_a = chunk_pages(pages, title="doc.pdf", source_url="https://example.com/doc.pdf", doc_id="stable")
     chunks_b = chunk_pages(pages, title="doc.pdf", source_url="https://example.com/doc.pdf", doc_id="stable")
     assert [c.id for c in chunks_a] == [c.id for c in chunks_b]
+
+
+# ── Parent-child chunking mode ─────────────────────────────────────────────────
+
+def test_parent_child_chunks_are_smaller_than_standard():
+    long_text = " ".join(["word"] * (PARENT_CHUNK_TOKENS * 2))
+    pages = _make_pages([long_text])
+    flat_chunks = chunk_pages(pages, title="f.pdf", source_url="https://x.com/f.pdf", doc_id="f", parent_child=False)
+    hier_chunks = chunk_pages(pages, title="h.pdf", source_url="https://x.com/h.pdf", doc_id="h", parent_child=True)
+    # Hierarchical mode produces more (smaller) chunks than flat mode
+    assert len(hier_chunks) > len(flat_chunks)
+
+
+def test_parent_child_children_fit_child_token_limit():
+    long_text = " ".join(["word"] * (PARENT_CHUNK_TOKENS * 3))
+    pages = _make_pages([long_text])
+    chunks = chunk_pages(pages, title="t.pdf", source_url="https://x.com/t.pdf", doc_id="t", parent_child=True)
+    for chunk in chunks:
+        token_count = len(_ENCODING.encode(chunk.content))
+        assert token_count <= CHILD_CHUNK_TOKENS
+
+
+def test_parent_child_sets_parent_content():
+    long_text = " ".join([f"word{i}" for i in range(PARENT_CHUNK_TOKENS * 2)])
+    pages = _make_pages([long_text])
+    chunks = chunk_pages(pages, title="p.pdf", source_url="https://x.com/p.pdf", doc_id="p", parent_child=True)
+    # Every child chunk must have a non-empty parent_content
+    for chunk in chunks:
+        assert chunk.parent_content, "parent_content must be set on all child chunks"
+
+
+def test_parent_content_is_larger_than_child():
+    long_text = " ".join([f"word{i}" for i in range(PARENT_CHUNK_TOKENS * 2)])
+    pages = _make_pages([long_text])
+    chunks = chunk_pages(pages, title="s.pdf", source_url="https://x.com/s.pdf", doc_id="s", parent_child=True)
+    for chunk in chunks:
+        child_tokens = len(_ENCODING.encode(chunk.content))
+        parent_tokens = len(_ENCODING.encode(chunk.parent_content))
+        assert parent_tokens >= child_tokens, "parent_content must contain at least as many tokens as child content"
+
+
+def test_flat_mode_has_empty_parent_content():
+    pages = _make_pages(["Short text."])
+    chunks = chunk_pages(pages, title="flat.pdf", source_url="https://x.com/flat.pdf", doc_id="flat", parent_child=False)
+    for chunk in chunks:
+        assert chunk.parent_content == "", "Flat mode must not set parent_content"

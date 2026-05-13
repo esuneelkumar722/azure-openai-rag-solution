@@ -70,6 +70,8 @@ locals {
     USE_PROMPT_INJECTION_DETECTION = tostring(var.use_prompt_injection_detection)
 
     # Advanced RAG feature flags
+    USE_MULTI_QUERY     = tostring(var.use_multi_query)
+    MULTI_QUERY_COUNT   = tostring(var.multi_query_count)
     USE_PARENT_CHILD_CHUNKING = tostring(var.use_parent_child_chunking)
     USE_HYDE                  = tostring(var.use_hyde)
     USE_CRAG                  = tostring(var.use_crag)

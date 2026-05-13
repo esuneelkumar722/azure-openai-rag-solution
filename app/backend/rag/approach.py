@@ -25,6 +25,7 @@ from opentelemetry import metrics, trace
 from rag.context_budget import fit_to_budget
 from rag.crag import evaluate_relevance
 from rag.hyde import HyDEGenerator
+from rag.multi_query import MultiQueryGenerator
 from rag.query_rewriter import QueryRewriter
 from rag.retriever import Retriever
 
@@ -153,6 +154,7 @@ class RAGApproach:
         self._retriever = Retriever(search_client, openai_client, settings)
         self._query_rewriter = QueryRewriter(openai_client, settings)
         self._hyde = HyDEGenerator(openai_client, settings)
+        self._multi_query = MultiQueryGenerator(openai_client, settings)
         self._openai = openai_client
         self._settings = settings
         self._user_id = user_id
@@ -289,15 +291,37 @@ class RAGApproach:
                 yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
 
             # --- Step 4: Retrieve ---
-            # BM25 keyword search always uses the real query text.
-            # Vector search uses the HyDE embedding when available, else embeds query inline.
-            search_results: list[SearchResult] = await self._retriever.search(
-                query,
-                overrides,
-                user_id=self._user_id,
-                user_groups=self._user_groups,
-                query_embedding=hyde_embedding,   # None when use_hyde=false
-            )
+            # Multi-query runs N query variations in parallel and fuses results with RRF,
+            # catching documents that different phrasings reach in embedding space.
+            # HyDE embedding is applied to the original query only — not variations —
+            # to avoid N extra LLM calls per request.
+            if self._settings.use_multi_query:
+                variations = await self._multi_query.generate(query)
+                all_queries = [query] + variations
+                # hyde_embedding is for the original query; variations embed normally
+                query_embeddings = [hyde_embedding] + [None] * len(variations)
+                search_results: list[SearchResult] = await self._retriever.search_multi_query(
+                    queries=all_queries,
+                    overrides=overrides,
+                    user_id=self._user_id,
+                    user_groups=self._user_groups,
+                    query_embeddings=query_embeddings,
+                )
+                thoughts.append(ThoughtStep(
+                    title="Multi-query variations",
+                    description="\n".join(f"• {v}" for v in variations),
+                ))
+                yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
+            else:
+                # Single search — BM25 uses real query, vector uses HyDE embedding when available
+                search_results = await self._retriever.search(
+                    query,
+                    overrides,
+                    user_id=self._user_id,
+                    user_groups=self._user_groups,
+                    query_embedding=hyde_embedding,
+                )
+
             logger.info("Retrieved %d chunks for query: %s", len(search_results), query[:80])
 
             thoughts_with_sources = thoughts + [
@@ -340,9 +364,10 @@ class RAGApproach:
                     return
 
             # --- Step 5: Apply context budget ---
-            # Render the base prompt (no sources) to measure its fixed token cost, then
-            # let fit_to_budget decide which sources and history turns actually fit.
-            system_base = self._jinja_env.get_template("system.jinja2").render(sources=[])
+            # Measure the static instructions message alone — its token cost is fixed.
+            # Sources are measured individually inside fit_to_budget so it can drop
+            # the lowest-scored ones when the total would exceed the context limit.
+            system_base = self._jinja_env.get_template("system.jinja2").render()
             budget = fit_to_budget(
                 system_base=system_base,
                 history=history_messages,
@@ -367,12 +392,31 @@ class RAGApproach:
 
             yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
 
-            # --- Step 6: Build grounded system prompt and stream GPT response ---
-            system_prompt = self._jinja_env.get_template("system.jinja2").render(
-                sources=budget.sources
-            )
+            # --- Step 6: Build grounded prompt and stream GPT response ---
+            # The system prompt is split into two separate messages:
+            #
+            #  Message 1 — static instructions (always identical across requests)
+            #               Azure OpenAI caches this prefix automatically when the
+            #               same text appears at the start of multiple requests.
+            #
+            #  Message 2 — dynamic sources (changes every request based on retrieved
+            #               chunks). Kept separate so message 1 remains a stable,
+            #               cacheable prefix.
+            instructions = self._jinja_env.get_template("system.jinja2").render()
 
-            openai_messages = [{"role": "system", "content": system_prompt}]
+            if budget.sources:
+                sources_lines = "\n\n".join(
+                    f"[{i + 1}]: {r.llm_content}"
+                    for i, r in enumerate(budget.sources)
+                )
+                sources_message = f"SOURCES:\n{sources_lines}"
+            else:
+                sources_message = "SOURCES:\n(No relevant sources were retrieved.)"
+
+            openai_messages = [
+                {"role": "system", "content": instructions},
+                {"role": "system", "content": sources_message},
+            ]
             openai_messages += [
                 {"role": m.role, "content": m.content}
                 for m in budget.history + current_messages

@@ -631,6 +631,9 @@ phase = "idle"       → action bar (feedback, analysis, export) appears
 | How does semantic caching work? | `rag/semantic_cache.py` (`SemanticCache` — lookup + store) |
 | How does HyDE work? | `rag/hyde.py` (`HyDEGenerator.generate()`) + `rag/prompts/hyde.jinja2` |
 | How does the relevance gate work? | `rag/crag.py` (`evaluate_relevance()` — score normalisation + threshold check) |
+| How does multi-query RAG work? | `rag/multi_query.py` (`MultiQueryGenerator`) + `rag/retriever.py:search_multi_query()` + `_rrf_merge()` |
+| How do I migrate the search index schema? | `scripts/migrate_index.py` — blue-green migration; see [docs/migration.md](migration.md) |
+| How does prompt caching work? | `rag/approach.py` — two system messages: static instructions (cacheable prefix) + dynamic sources |
 | How are documents parsed? | `ingestion/document_parser.py` (Doc Intelligence wrapper) |
 | How are chunks created? | `ingestion/chunker.py` — `_chunk_flat()` (standard) or `_chunk_hierarchical()` (parent-child) |
 | How does contextual retrieval enrichment work? | `ingestion/contextualizer.py` (`ChunkContextualizer.enrich()` — parallel LLM calls with semaphore) |

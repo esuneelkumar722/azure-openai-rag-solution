@@ -257,6 +257,8 @@ jobs:
           TF_VAR_use_parent_child_chunking:         ${{ vars.TF_USE_PARENT_CHILD_CHUNKING         || 'false' }}
           TF_VAR_use_contextual_retrieval:          ${{ vars.TF_USE_CONTEXTUAL_RETRIEVAL          || 'false' }}
           TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
+          TF_VAR_use_multi_query:                   ${{ vars.TF_USE_MULTI_QUERY                   || 'false' }}
+          TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
         run: terraform apply -refresh-only -auto-approve || true
 
       - name: Terraform apply
@@ -282,6 +284,8 @@ jobs:
           TF_VAR_use_parent_child_chunking:         ${{ vars.TF_USE_PARENT_CHILD_CHUNKING         || 'false' }}
           TF_VAR_use_contextual_retrieval:          ${{ vars.TF_USE_CONTEXTUAL_RETRIEVAL          || 'false' }}
           TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
+          TF_VAR_use_multi_query:                   ${{ vars.TF_USE_MULTI_QUERY                   || 'false' }}
+          TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
         run: terraform apply -auto-approve
 
       - name: Terraform destroy
@@ -307,6 +311,8 @@ jobs:
           TF_VAR_use_parent_child_chunking:         ${{ vars.TF_USE_PARENT_CHILD_CHUNKING         || 'false' }}
           TF_VAR_use_contextual_retrieval:          ${{ vars.TF_USE_CONTEXTUAL_RETRIEVAL          || 'false' }}
           TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
+          TF_VAR_use_multi_query:                   ${{ vars.TF_USE_MULTI_QUERY                   || 'false' }}
+          TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
         run: terraform destroy -auto-approve
 
       - name: Capture terraform outputs

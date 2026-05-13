@@ -763,6 +763,35 @@ property returns it → `rag/prompts/system.jinja2` uses `source.llm_content` fo
 
 ---
 
+### `USE_MULTI_QUERY = false`
+
+**What it does:** Generates N alternative phrasings of each query (default 3), runs a parallel search for each, and fuses all result sets using Reciprocal Rank Fusion. Catches documents that different vocabulary or phrasing would otherwise miss.
+
+**Why it helps:** A single query embedding points in one direction in vector space. Documents whose authors used different terminology sit in a slightly different region. Multi-query searches from multiple directions simultaneously.
+
+```bash
+# terraform.tfvars
+use_multi_query  = true
+multi_query_count = 3    # 3 variations + original = 4 parallel searches
+```
+
+```bash
+# .env
+USE_MULTI_QUERY=true
+MULTI_QUERY_COUNT=3
+```
+
+**Cost:** One LLM call for variation generation + 3 extra Azure AI Search searches per query. Both are negligible.
+
+**When to combine with other features:**
+- With `USE_HYDE=true`: HyDE improves the original query vector; multi-query diversifies search directions. They are complementary and stack well.
+- With `USE_CRAG=true`: CRAG evaluates the fused results the same way as single-query results — the gate still fires if all results score below threshold.
+- With `USE_SEMANTIC_RANKER=true`: Semantic ranker re-scores the fused results, further improving ordering.
+
+**Code path:** `rag/multi_query.py:MultiQueryGenerator.generate()` → `rag/retriever.py:search_multi_query()` → `_rrf_merge()`.
+
+---
+
 ### `USE_HYDE = false`
 
 **The problem with embedding the raw question:**
@@ -974,6 +1003,7 @@ Both features compose correctly. When both are enabled:
 | `USE_VECTORS` | true | query | Vector (semantic) search |
 | `USE_SEMANTIC_RANKER` | true | query | Cross-encoder reranking |
 | `USE_QUERY_REWRITING` | true | query | Multi-turn query resolution |
+| `USE_MULTI_QUERY` | false | query | 3 parallel query variations + RRF fusion |
 | `USE_PARENT_CHILD_CHUNKING` | false | ingestion | Hierarchical 128/512-token chunks |
 | `USE_HYDE` | false | query | Hypothetical document embedding |
 | `USE_CRAG` | false | query | Relevance gate before generation |

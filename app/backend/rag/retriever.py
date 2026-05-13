@@ -1,3 +1,5 @@
+import asyncio
+
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.models import QueryType, VectorizedQuery
 from core.config import Settings
@@ -106,6 +108,44 @@ class Retriever:
 
         return results
 
+    async def search_multi_query(
+        self,
+        queries: list[str],
+        overrides: RAGOverrides,
+        user_id: str = "",
+        user_groups: list[str] | None = None,
+        query_embeddings: list[list[float] | None] | None = None,
+    ) -> list[SearchResult]:
+        """
+        Runs one search per query in parallel and fuses results with Reciprocal Rank Fusion.
+
+        query_embeddings: optional per-query pre-computed embeddings (same length as queries).
+                          None entries are computed inline. Pass the HyDE embedding at index 0
+                          for the original query and None for variations.
+        """
+        embeddings = query_embeddings or [None] * len(queries)
+
+        # Embed variation queries that don't have a pre-computed embedding.
+        # Pre-computed embeddings (e.g. from HyDE) are wrapped in a coroutine
+        # so asyncio.gather can handle the mixed list uniformly.
+        async def _pass_through(v: list[float]) -> list[float]:
+            return v
+
+        embed_tasks = [
+            self._embed(q) if emb is None else _pass_through(emb)
+            for q, emb in zip(queries, embeddings)
+        ]
+        computed = await asyncio.gather(*embed_tasks)
+
+        # Run all searches in parallel, each with its own embedding
+        search_tasks = [
+            self.search(q, overrides, user_id, user_groups, query_embedding=emb)
+            for q, emb in zip(queries, computed)
+        ]
+        all_results = await asyncio.gather(*search_tasks)
+
+        return _rrf_merge(list(all_results), top_k=overrides.top_k)
+
     async def embed_query(self, text: str) -> list[float]:
         """Embeds a text string using the configured embedding model."""
         return await self._embed(text)
@@ -116,3 +156,44 @@ class Retriever:
             model=self._settings.azure_openai_embedding_deployment,
         )
         return response.data[0].embedding
+
+
+def _rrf_merge(
+    result_lists: list[list[SearchResult]],
+    top_k: int,
+    k: int = 60,
+) -> list[SearchResult]:
+    """
+    Reciprocal Rank Fusion across multiple ranked result lists.
+
+    RRF score(doc) = Σ_per_query_list  1 / (k + rank_in_list + 1)
+
+    k=60 is the standard smoothing constant — prevents very high-ranked
+    documents from dominating results from a single query.
+
+    Documents that appear in multiple lists accumulate scores from each,
+    naturally surfacing results with broad relevance across query phrasings.
+    The best reranker_score seen for each document across all lists is kept
+    for display in citations.
+    """
+    fused_scores: dict[str, float] = {}
+    best_result: dict[str, SearchResult] = {}
+
+    for result_list in result_lists:
+        for rank, result in enumerate(result_list):
+            fused_scores[result.id] = fused_scores.get(result.id, 0.0) + 1.0 / (k + rank + 1)
+
+            # Keep the result with the highest reranker_score for display
+            if result.id not in best_result:
+                best_result[result.id] = result
+            elif (
+                result.reranker_score is not None
+                and (
+                    best_result[result.id].reranker_score is None
+                    or result.reranker_score > best_result[result.id].reranker_score
+                )
+            ):
+                best_result[result.id] = result
+
+    sorted_ids = sorted(fused_scores, key=lambda x: fused_scores[x], reverse=True)
+    return [best_result[i] for i in sorted_ids[:top_k]]

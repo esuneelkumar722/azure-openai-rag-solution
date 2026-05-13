@@ -135,6 +135,14 @@ class Settings(BaseSettings):
     # 0.25 blocks the bottom quarter of retrieval quality; raise to 0.40 for stricter gating.
     crag_min_score: float = 0.25
 
+    # Multi-Query RAG
+    # Generates query variations to reach synonym-heavy chunks that a single query vector misses.
+    # Parallel searches fused with RRF. When HyDE is also enabled, HyDE applies only to the
+    # original query — variations use direct embedding to avoid extra LLM calls.
+    use_multi_query: bool = False
+    # Number of alternative query phrasings to generate and search in parallel.
+    multi_query_count: int = 3
+
     # Contextual Retrieval
     # Prepends a 1-sentence document-position description to each chunk before embedding.
     # Improves retrieval for ambiguous or repeated text (e.g. "The limit is $500 per quarter").
