@@ -130,8 +130,9 @@ When a file is uploaded to the `documents` container in Blob Storage, the system
          ↓
 
 5. job_runner.py starts inside a fresh container:
-   a. Reads one message from the Storage Queue
-   b. Parses the Event Grid JSON to extract the blob name
+   a. Checks message.dequeue_count — if > INGESTION_MAX_RETRIES (default 3),
+      forward to dead-letter queue "ingestion-failed" and stop (see below)
+   b. Reads and parses the Event Grid JSON to extract the blob name
    c. Downloads the file from Blob Storage
    d. Runs IngestionPipeline.ingest_file()
    e. Deletes the queue message (acknowledges success)
@@ -139,14 +140,22 @@ When a file is uploaded to the `documents` container in Blob Storage, the system
 
 6. Container exits. Cost: ~30 seconds of 1 vCPU.
    On failure: message reappears after 10 minutes → automatic retry
+   After 3 failed attempts: message moved to "ingestion-failed" (dead-letter queue)
 ```
 
 The entry point for the Container Apps Job is `ingestion/job_runner.py`. It is a completely separate Docker image (`Dockerfile.job`) — Python only, no frontend build.
 
+**Failure handling and dead-letter queue:**
+
+Azure Storage Queues track `dequeue_count` — how many times a message has been received. If a document consistently fails (corrupt file, Document Intelligence error, quota exceeded), `job_runner.py` detects the count has exceeded `INGESTION_MAX_RETRIES` and routes the message to a dedicated `ingestion-failed` queue rather than retrying indefinitely. The document's status in Table Storage is updated to `failed` with the reason.
+
+To alert on failed ingestions, create an Azure Monitor metric alert on queue depth > 0 for the `ingestion-failed` queue. See [Troubleshooting](troubleshooting.md#ingestion-dead-letter-queue-issues) for recovery steps.
+
 **Scaling:** Up to 10 Container Apps Job instances run in parallel. 10 documents uploaded simultaneously = 10 containers processing concurrently.
 
 **Terraform resources** (`infra/modules/ingestion_job/main.tf`):
-- `azurerm_storage_queue` — receives Event Grid events
+- `azurerm_storage_queue` (ingestion-events) — receives Event Grid events
+- `azurerm_storage_queue` (ingestion-failed) — dead-letter queue for failed jobs
 - `azurerm_eventgrid_event_subscription` — watches the `documents` container
 - `azurerm_container_app_job` — runs `job_runner.py` via KEDA azure-queue scaler
 
@@ -287,36 +296,65 @@ Azure AI Vision (Computer Vision API v3.x) retires September 2026. Azure Content
 
 ### Step 4: Token-Aware Chunking (`ingestion/chunker.py`)
 
-```python
-# ingestion/chunker.py
-_ENCODING = tiktoken.get_encoding("cl100k_base")
-MAX_CHUNK_TOKENS = 512   # ~2000 characters — focused, topic-coherent
-OVERLAP_TOKENS   = 50    # prevents context loss at boundaries
+The chunker splits each page into token windows. It supports two modes, controlled by `USE_PARENT_CHILD_CHUNKING`.
 
-def chunk_pages(pages, title, source_url, doc_id) -> list[DocumentChunk]:
-    chunks = []
-    chunk_idx = 0
-    for page in pages:
-        tokens = _ENCODING.encode(page.content)
-        start = 0
-        while start < len(tokens):
-            end = min(start + MAX_CHUNK_TOKENS, len(tokens))
-            chunk_text = _ENCODING.decode(tokens[start:end])
-            chunks.append(DocumentChunk(
-                id=_chunk_id(doc_id, chunk_idx),  # MD5(filename)[:12]-chunk-N
-                content=chunk_text,
-                title=title,
-                source_url=source_url,
-                page_number=page.page_number,
-            ))
-            chunk_idx += 1
-            start += MAX_CHUNK_TOKENS - OVERLAP_TOKENS
-    return chunks
+**Standard mode (default — `USE_PARENT_CHILD_CHUNKING=false`):**
+
+512-token chunks with 50-token overlap. The same chunk is both embedded for retrieval and sent to the LLM as context.
+
+```
+Page content (1200 tokens)
+  chunk_0: tokens[0:512]
+  chunk_1: tokens[462:974]    (overlap: last 50 tokens of chunk_0 repeated)
+  chunk_2: tokens[924:1200]
+```
+
+**Parent-child mode (`USE_PARENT_CHILD_CHUNKING=true`):**
+
+Two levels of chunks per page. The 128-token children are embedded — small, focused embeddings for retrieval precision. Each child stores its 512-token parent text in `parent_content` — the LLM receives this richer passage after retrieval, not the narrow child snippet.
+
+```
+Page content (1200 tokens)
+  parent_0: tokens[0:512] → stored as parent_content on children 0–3
+    child_0: tokens[0:128]    → embedded for retrieval
+    child_1: tokens[128:256]  → embedded for retrieval
+    child_2: tokens[256:384]  → embedded for retrieval
+    child_3: tokens[384:512]  → embedded for retrieval
+
+  parent_1: tokens[462:974]  → stored as parent_content on children 4–7
+    child_4: tokens[462:590]
+    ...
 ```
 
 **Why token-based splitting:** `cl100k_base` is the exact tokenizer used by `text-embedding-3-large`. Chunking in tokens rather than characters ensures no chunk ever exceeds the embedding model's input limit.
 
 **Why deterministic IDs:** Re-ingesting the same document produces the same chunk IDs, so `merge_or_upload_documents` updates existing chunks in place (no duplicates).
+
+---
+
+### Step 4b: Contextual Enrichment (Optional — `ingestion/contextualizer.py`)
+
+When `USE_CONTEXTUAL_RETRIEVAL=true`, each chunk receives a one-sentence description of its position in the document before being embedded. This step runs between chunking and embedding.
+
+**The problem it solves:** Many chunks are ambiguous in isolation — "The limit is $500 per quarter" appears verbatim in three different policy sections. All three produce nearly identical embeddings. Retrieval picks one semi-randomly. By prepending a context sentence, each chunk's embedding becomes unique and precisely locatable.
+
+```
+WITHOUT contextual retrieval:
+  chunk content: "The limit is $500 per quarter."
+  embedding: points vaguely toward "spending limits, quarterly"
+
+WITH contextual retrieval:
+  enriched content: "This chunk is from the Travel Expenses section of the Employee
+                     Expense Policy, describing the quarterly reimbursement cap."
+                    "The limit is $500 per quarter."
+  embedding: points specifically toward "travel expense reimbursement limits"
+```
+
+The LLM is asked to write the context sentence in parallel for all chunks (up to 20 concurrent calls, bounded by a semaphore to respect rate limits). If any single call fails, the original chunk text is used and ingestion continues — no document fails because of a single context generation error.
+
+**Cost:** One LLM call per chunk at ingestion time (~$0.005 per 100 chunks with the configured chat model). This is a one-time cost paid on ingestion, not on every query.
+
+**With parent-child chunking:** When both features are enabled, the context sentence is prepended to the 128-token child text before embedding. The `parent_content` field is unaffected — the LLM still receives the full 512-token parent passage.
 
 ---
 

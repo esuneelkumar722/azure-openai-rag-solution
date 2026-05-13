@@ -640,8 +640,15 @@ This means each environment independently controls which features are on. A flag
 | `TF_USE_CONTENT_SAFETY` | `true` | Content Safety input/output filtering |
 | `TF_USE_CHAT_HISTORY_COSMOS` | `true` | Persist chat history in Cosmos DB |
 | `TF_USE_SEMANTIC_CACHE` | `true` | Semantic response caching |
+| `TF_USE_REDIS_RATE_LIMIT` | `true` | Distributed rate limiting (Azure Cache for Redis) |
+| `TF_USE_HYDE` | `true` | Hypothetical document embeddings for vector search |
+| `TF_USE_CRAG` | `true` | Relevance gate — blocks generation on off-topic queries |
+| `TF_USE_PARENT_CHILD_CHUNKING` | `true` | Hierarchical chunking (requires document re-ingestion) |
+| `TF_USE_CONTEXTUAL_RETRIEVAL` | `true` | LLM-enriched chunk embeddings (requires document re-ingestion) |
 
 Flags not in this table (`use_authentication`, `use_multimodal`, `use_integrated_vectorization`, etc.) require additional setup before enabling — see their descriptions in `infra/variables-feature-flags.tf`.
+
+> **Re-ingestion required:** `USE_PARENT_CHILD_CHUNKING` and `USE_CONTEXTUAL_RETRIEVAL` change how documents are chunked and embedded. Enabling them in CI only affects documents ingested *after* the flag is set. Run `prepdocs.py` against your document set after enabling to rebuild the index with the new chunking strategy.
 
 ---
 

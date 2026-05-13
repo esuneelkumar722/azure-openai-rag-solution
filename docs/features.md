@@ -625,4 +625,337 @@ USE_CONTENT_SAFETY=true
 USE_SEMANTIC_CACHE=true
   └── rag-cache index created automatically on startup
       (no extra Azure resource — uses existing AI Search service)
+
+USE_PARENT_CHILD_CHUNKING=true
+  └── requires re-ingesting documents to populate parent_content field
+      existing chunks without parent_content fall back to content automatically
+
+USE_HYDE=true
+  └── no extra infrastructure — uses the existing chat LLM deployment
+
+USE_CRAG=true
+  └── no extra infrastructure — pure score evaluation, no additional API calls
+
+USE_CONTEXTUAL_RETRIEVAL=true
+  └── requires re-ingesting documents (~$0.005 per 100 chunks in LLM costs)
+      existing chunks remain valid — new chunks get context enrichment
 ```
+
+---
+
+## Advanced RAG Features
+
+These features improve retrieval quality beyond the baseline hybrid + reranker pipeline.
+They are all off by default and independent — any combination can be enabled.
+
+> **Ingestion features** (Parent-Child Chunking, Contextual Retrieval) require re-ingesting existing documents to take effect.
+> **Query features** (HyDE, CRAG) take effect immediately on the next chat request.
+
+---
+
+### `USE_PARENT_CHILD_CHUNKING = false`
+
+**The problem with fixed-size chunks:**
+
+Embedding quality and LLM comprehension quality have opposite requirements. A small
+chunk (128 tokens) produces a precise, focused embedding — good for finding the right
+passage. But a small chunk gives the LLM insufficient context to answer accurately.
+A large chunk (512 tokens) gives the LLM full context but produces a diluted,
+multi-topic embedding that retrieves less precisely.
+
+Fixed-size chunking forces you to choose one size and accept the trade-off. Parent-child
+chunking eliminates the trade-off by using different sizes for different purposes.
+
+**What it does:**
+
+At ingestion time, two levels of chunks are created from each document:
+
+```
+Document page content (approx. 1000 tokens)
+  |
+  ├── PARENT chunk A (512 tokens, 50-token overlap with B)
+  │     ├── child 1 (128 tokens) — embedded for retrieval
+  │     ├── child 2 (128 tokens) — embedded for retrieval
+  │     ├── child 3 (128 tokens) — embedded for retrieval
+  │     └── child 4 (128 tokens) — embedded for retrieval
+  |
+  └── PARENT chunk B (512 tokens)
+        ├── child 5 (128 tokens)
+        └── child 6 (128 tokens)
+```
+
+At query time:
+1. Vector search finds the best-matching **child** chunk (small, precise embedding)
+2. The child's `parent_content` field (the full 512-token parent) is sent to the LLM
+3. The LLM answers with full contextual passage — not just the 128-token snippet
+
+**Concrete example:**
+
+A health insurance document contains:
+```
+"...PPO plan. Individual deductible: $1,500. Out-of-pocket max: $6,000. After
+deductible, plan pays 80% in-network. HMO plan. Individual deductible: $500.
+Out-of-pocket max: $3,000. No out-of-network coverage..."
+```
+
+*Without parent-child:* A 512-token chunk covers PPO + HMO + HDHP together. Its
+embedding is diluted across three plan types. Query "PPO deductible?" gets a moderate
+match — the embedding pulls in multiple directions.
+
+*With parent-child:* A 128-token child covers only "PPO plan. Individual deductible:
+$1,500. Out-of-pocket max: $6,000..." Its embedding is laser-focused on PPO cost terms.
+The query "PPO deductible?" gets a much stronger match. The LLM receives the full 512-token
+parent with all three plan comparisons — complete context for a thorough answer.
+
+**How to enable:**
+```bash
+# terraform.tfvars
+use_parent_child_chunking = true
+```
+```bash
+# .env (local dev)
+USE_PARENT_CHILD_CHUNKING=true
+```
+
+Then re-ingest your documents:
+```bash
+python app/backend/prepdocs.py --dir /path/to/documents
+```
+
+Chunks ingested before enabling this flag fall back to their `content` field automatically
+(the `llm_content` property on `SearchResult` handles this gracefully).
+
+**Code path:** `ingestion/chunker.py:_chunk_hierarchical()` → stores `parent_content` on
+each `DocumentChunk` → `ingestion/indexer.py` persists it → `models/search.py:SearchResult.llm_content`
+property returns it → `rag/prompts/system.jinja2` uses `source.llm_content` for each source.
+
+---
+
+### `USE_HYDE = false`
+
+**The problem with embedding the raw question:**
+
+Standard RAG embeds the user's question directly and finds documents whose embeddings
+are closest to the question vector. The problem: questions and their answers live in
+different regions of embedding space.
+
+A question is short, interrogative, and abstract. An answer is long, declarative, and
+specific. Even though they're semantically linked, their embedding vectors point in
+different directions in 3072-dimensional space:
+
+```
+"What is the parental leave policy?"          → vector near: policy questions, HR FAQs
+"Employees are eligible for 20 weeks after    → vector near: leave entitlements,
+ 12 months of service..."                       eligibility criteria, duration specifics
+```
+
+The gap means that PTO FAQ documents (structurally similar to questions) can rank
+above the actual leave policy document (structurally similar to a real answer).
+
+**What it does:**
+
+Before the vector search, the LLM generates a short hypothetical passage that reads
+like a real answer to the question — using `[VALUE]` placeholders for specific facts
+it cannot know. This hypothetical is embedded and used as the vector search query.
+The hypothetical is then discarded. The LLM never reads it.
+
+```
+User question: "What is our parental leave policy?"
+    |
+    v
+LLM generates hypothetical (temperature=0, ~100ms, negligible cost):
+  "Employees are eligible for parental leave after [DURATION] of service.
+   The policy provides [NUMBER] weeks of paid leave following birth or adoption.
+   Coverage applies to [ELIGIBILITY_CRITERIA]."
+    |
+    v
+Embed hypothetical → search vector now points toward actual policy passages
+    |
+    v
+Vector search finds real policy document (much closer match than question vector)
+    |
+    v
+DISCARD hypothetical — it is never seen again
+    |
+    v
+LLM generates answer from real retrieved documents only
+```
+
+**Why hallucinations in the hypothetical cannot reach the user:**
+
+The hypothetical is used only to compute a 3072-dimensional float vector. Its actual
+text content — including any hallucinated facts — is thrown away immediately. The
+embedding captures *topic and structure*, not specific numbers. Whether the hypothetical
+says "12 weeks" or "20 weeks", both produce nearly identical embeddings pointing toward
+"parental leave policy documents". The final answer comes exclusively from real retrieved
+chunks, governed by the grounding system prompt.
+
+**How to enable:**
+```bash
+# terraform.tfvars
+use_hyde = true
+```
+
+**Code path:** `rag/hyde.py:HyDEGenerator.generate()` → called in `rag/approach.py` before
+the retrieval step → embedding passed as `query_embedding` to `rag/retriever.py:Retriever.search()`.
+
+---
+
+### `USE_CRAG = false`
+
+**The problem with unchecked retrieval:**
+
+Azure AI Search always returns `top_k` results — even when the query topic is not
+covered by any indexed document. The returned results will have low relevance scores,
+but they still get passed to the LLM. The LLM attempts to answer from tangentially
+related chunks and either hallucinates or produces a confusing, incorrect response.
+
+Example: Your document index covers Australian HR policy. A user asks about 401k
+contribution limits. Search returns superannuation-related chunks (low but non-zero
+scores). Without CRAG, the LLM receives those chunks and may generate a response
+confusing superannuation with 401k — a dangerous hallucination.
+
+**What it does:**
+
+After retrieval, before building the LLM prompt, CRAG evaluates the best relevance
+score across all retrieved results. Scores are normalised to a 0–1 scale:
+- Semantic reranker score: `reranker_score / 4.0` (preferred when available)
+- Raw search score: clamped to `min(score, 1.0)`
+
+If the best score is below `CRAG_MIN_SCORE` (default 0.25), generation is blocked.
+The user receives a clear "no relevant information found" message with a suggestion
+to rephrase or check that the relevant document is uploaded.
+
+```
+Retrieved 5 chunks, best normalised score: 0.12 < threshold 0.25
+  → Blocked: "I wasn't able to find relevant information about this topic..."
+
+Retrieved 5 chunks, best normalised score: 0.71 >= threshold 0.25
+  → Passed: proceed with generation (LLM reads the real relevant documents)
+```
+
+The CRAG check result appears in the "thinking" panel as a transparency signal:
+`"Best score: 0.71/1.0 | Threshold: 0.25 | Passed ✓"`
+
+**Configuration:**
+```bash
+CRAG_MIN_SCORE=0.25   # default — blocks bottom 25% of retrieval quality
+CRAG_MIN_SCORE=0.40   # stricter — require moderately relevant results
+CRAG_MIN_SCORE=0.15   # permissive — only block near-zero relevance
+```
+
+**When to use:** Always beneficial when your document set has limited coverage and
+users may ask off-topic questions. The cost is zero (pure score comparison, no API call).
+
+**Code path:** `rag/crag.py:evaluate_relevance()` → called in `rag/approach.py` between
+the search step and the `fit_to_budget` step.
+
+---
+
+### `USE_CONTEXTUAL_RETRIEVAL = false`
+
+**The problem with context-free chunks:**
+
+When documents are chunked, each piece is embedded in isolation — with no knowledge
+of where it sits in the original document. This causes three classes of retrieval failure:
+
+**1. Ambiguous text:**
+```
+Chunk: "The limit is $500 per quarter."
+```
+This appears verbatim in the travel expenses section, the equipment purchases section,
+and the client entertainment section. All three chunks produce identical embeddings.
+Search retrieves the wrong one.
+
+**2. Pronoun/reference resolution:**
+```
+Chunk: "The Chairman stated that performance exceeded expectations."
+```
+Embedded alone, "The Chairman" has no identity. The embedding points vaguely toward
+"management statements" rather than to the specific earnings call where John Smith
+(Chairman of Contoso) discussed Q4 results. A query "What did John Smith say about Q4?"
+fails to retrieve this chunk despite it being the direct answer.
+
+**3. Repeated structural text:**
+```
+"Revenue increased 12% year-over-year."
+```
+This sentence appears in three sections of the same annual report. All three chunks
+have nearly identical embeddings. Retrieval is essentially random among them.
+
+**What it does:**
+
+During ingestion, after each chunk is created but before it is embedded, the LLM writes
+a single sentence describing where this chunk fits in the document:
+
+```
+BEFORE embedding:
+  "The limit is $500 per quarter."
+
+AFTER contextualisation:
+  "This chunk is from the Travel Expenses section of the Employee Expense Policy,
+   describing quarterly spending limits for business travel reimbursements."
+
+  "The limit is $500 per quarter."
+```
+
+The embedding is computed from the enriched text. The context sentence anchors the
+chunk to its document position — making the vector unique and precisely locatable.
+
+**Cost:** One LLM call per chunk during ingestion. For a 100-page document with
+~400 chunks (at 128 tokens per child with parent-child enabled), this is 400 LLM calls.
+At ~$0.001/1000 tokens with a fast model, the total cost is approximately $0.05–0.10
+per 100-page document — paid once at ingestion, not per query.
+
+Calls are parallelised with a semaphore of 20 concurrent requests to stay within
+Azure OpenAI rate limits.
+
+**How to enable:**
+```bash
+# terraform.tfvars
+use_contextual_retrieval = true
+```
+
+Re-ingest documents after enabling:
+```bash
+python app/backend/prepdocs.py --dir /path/to/documents
+```
+
+**Combining with parent-child chunking:**
+
+Both features compose correctly. When both are enabled:
+1. Chunker creates 128-token children with 512-token `parent_content`
+2. Contextualiser prepends a context sentence to each 128-token child
+3. Embedding is computed from: `"[context sentence]\n\n[128-token child text]"`
+4. Retrieval finds the right child via the contextualised embedding
+5. LLM receives the full 512-token parent for rich context
+
+**Code path:** `ingestion/contextualizer.py:ChunkContextualizer.enrich()` → called in
+`ingestion/pipeline.py` between step 4 (chunk) and step 5 (embed).
+
+---
+
+## Feature Flag Reference Table (complete)
+
+| Flag | Default | Type | Effect |
+|------|---------|------|--------|
+| `USE_VECTORS` | true | query | Vector (semantic) search |
+| `USE_SEMANTIC_RANKER` | true | query | Cross-encoder reranking |
+| `USE_QUERY_REWRITING` | true | query | Multi-turn query resolution |
+| `USE_PARENT_CHILD_CHUNKING` | false | ingestion | Hierarchical 128/512-token chunks |
+| `USE_HYDE` | false | query | Hypothetical document embedding |
+| `USE_CRAG` | false | query | Relevance gate before generation |
+| `USE_CONTEXTUAL_RETRIEVAL` | false | ingestion | LLM-enriched chunk embeddings |
+| `USE_AUTHENTICATION` | false | auth | Entra ID login |
+| `ENFORCE_ACCESS_CONTROL` | false | auth | Per-user/group document ACL |
+| `ENABLE_UNAUTHENTICATED_ACCESS` | false | auth | Allow anon when auth is on |
+| `USE_USER_UPLOAD` | false | ingestion | POST /upload endpoint |
+| `USE_MULTIMODAL` | false | ingestion | Figure description via Content Understanding |
+| `USE_INTEGRATED_VECTORIZATION` | false | ingestion | AI Search native indexer |
+| `USE_CHAT_HISTORY_COSMOS` | false | chat | Cosmos DB conversation store |
+| `USE_SPEECH_INPUT` | false | chat | Speech-to-text input |
+| `USE_SPEECH_OUTPUT` | false | chat | Neural TTS output |
+| `USE_SEMANTIC_CACHE` | false | query | Response caching via AI Search |
+| `USE_CONTENT_SAFETY` | false | safety | Input/output content filtering |
+| `USE_APPLICATION_INSIGHTS` | true | observability | OTel → Application Insights |
+| `USE_LANGUAGE_PICKER` | false | ui | Multi-language selector |

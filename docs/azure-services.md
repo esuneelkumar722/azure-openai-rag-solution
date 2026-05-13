@@ -418,6 +418,35 @@ AZURE_SPEECH_RESOURCE_ID=/subscriptions/.../providers/Microsoft.CognitiveService
 
 ---
 
+### Azure Cache for Redis (USE_REDIS_RATE_LIMIT)
+
+**What it does in this project:**
+- Provides a shared counter store for per-user rate limiting across all Container App replicas
+- Without Redis, each replica tracks its own in-process counters independently — a user can exceed the configured limit by having requests land on different replicas
+- With Redis, all replicas read from and write to the same counter per user — the limit is exact regardless of replica count
+
+**When to enable:** Any deployment where Container Apps auto-scaling is active or where the replica count is set above 1. At a single replica, in-process counters are equivalent.
+
+**Terraform module:** `infra/modules/redis/`
+
+**Tier:** Basic C0 (250 MB, no SLA, no replication). Rate-limit counter data is small (a few KB) and ephemeral — the cheapest tier is appropriate. If the Redis instance goes down, the app falls back to per-process counters automatically (the error is logged but does not block requests).
+
+**Authentication:** Access key stored as a Container App secret (`redis-url`). The connection URL uses the `rediss://` scheme (TLS, port 6380).
+
+**Enable with:**
+```hcl
+# terraform.tfvars
+use_redis_rate_limit = true
+```
+
+**Cost:** ~$16/month (Basic C0, Azure Cache for Redis)
+
+**Official docs:**
+- [Azure Cache for Redis overview](https://learn.microsoft.com/azure/azure-cache-for-redis/cache-overview)
+- [slowapi Redis storage backend](https://slowapi.readthedocs.io/en/latest/)
+
+---
+
 ### Azure AI Foundry (USE_AI_PROJECT)
 
 **What it does in this project:**
@@ -484,8 +513,10 @@ Container Apps Job                                        │
 Optional services (marked *):
   Azure AI Content Safety  → dual-gate input/output filtering
   rag-cache index          → semantic response cache (same AI Search, no extra cost)
+  Azure Cache for Redis    → shared rate-limit counters across replicas
   Cosmos DB                → conversation history
   Table Storage            → ingestion status + feedback (part of Storage Account)
+  ingestion-failed queue   → dead-letter queue for failed ingestion jobs
   Content Understanding    → figure descriptions
   Speech Service           → text-to-speech
   AI Foundry               → adversarial safety evaluation
@@ -517,6 +548,7 @@ Optional services (marked *):
 | AI Foundry (evaluations) | ~$2-5 per full audit |
 | Speech Service | ~$0 (500K chars free) |
 | Semantic cache (rag-cache index) | $0 — uses existing AI Search service |
+| Azure Cache for Redis (Basic C0) | ~$16/month — distributed rate limiting across replicas |
 
 **Cost-saving tip:** Destroy resources between sessions (`terraform destroy` takes 5 minutes, `terraform apply` takes 15 minutes). The Azure AI Search Standard tier ($245/month = ~$0.34/hour) is the dominant cost. Running it for 8 hours of active development = ~$2.72.
 

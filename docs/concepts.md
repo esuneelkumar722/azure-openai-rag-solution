@@ -396,3 +396,164 @@ New question: "How does the quarterly review cycle work?"
 - ACL-enforced users — different users see different documents and may get different answers
 
 → See [Production Hardening](production-hardening.md#4-semantic-response-caching) for configuration, the full end-to-end flow, and how the embedding is computed only once per request.
+
+---
+
+## Parent-Child Chunking
+
+Standard chunking uses a single fixed size for both retrieval and generation. This is a compromise: the same chunk that is embedded for search is also the text the LLM receives as context. But retrieval and generation have *opposite* requirements.
+
+**For retrieval** you want small chunks. A 128-token chunk covering only one specific fact produces a tight, unambiguous embedding vector. A 512-token chunk covering three different topics produces a diluted vector that pulls in multiple directions — harder to match precisely.
+
+**For generation** you want large chunks. If the LLM only receives 128 tokens of context, it may be missing the sentence before or after that explains the key term. 512 tokens gives it enough surrounding text to reason correctly.
+
+Parent-child chunking serves both needs simultaneously:
+
+```
+Document page (1000 tokens)
+    │
+    ├── Parent A (512 tokens) ─────────── stored as parent_content
+    │     ├── Child 1 (128 tokens)  ───── embedded for retrieval
+    │     ├── Child 2 (128 tokens)  ───── embedded for retrieval
+    │     ├── Child 3 (128 tokens)  ───── embedded for retrieval
+    │     └── Child 4 (128 tokens)  ───── embedded for retrieval
+    │
+    └── Parent B (512 tokens) ─────────── stored as parent_content
+          ├── Child 5 (128 tokens)  ───── embedded for retrieval
+          └── Child 6 (128 tokens)  ───── embedded for retrieval
+```
+
+At query time, vector search finds the best-matching **child** (precise embedding). The child then returns its **parent** text to the LLM (rich context). The LLM never sees the narrow 128-token snippet — it reads the full 512-token passage.
+
+Enable with `USE_PARENT_CHILD_CHUNKING=true`. Requires re-ingesting documents.
+
+→ See [Features](features.md#use_parent_child_chunking--false) for a concrete worked example.
+
+---
+
+## HyDE — Hypothetical Document Embeddings
+
+When you embed a user's question and search for similar document chunks, there is a structural mismatch: the question is short and interrogative, while the answer is long and declarative. Even when semantically linked, they do not sit in the same region of embedding space.
+
+HyDE closes this gap by generating a short *hypothetical answer* before the vector search — not to show the user, but to produce a better search vector.
+
+```
+Question: "What is the parental leave policy?"
+    ↓
+LLM generates hypothetical (temperature=0, fact-neutral):
+  "Employees are eligible for parental leave after [DURATION] of service.
+   The policy provides [NUMBER] weeks of paid leave following birth or adoption."
+    ↓
+Embed the hypothetical → vector is now in the "policy statement" region
+    ↓
+Vector search finds real policy documents (much closer match)
+    ↓
+DISCARD the hypothetical — never seen by the LLM, never shown to the user
+    ↓
+LLM generates answer from real retrieved documents only
+```
+
+**The critical safety property:** The hypothetical is used only to compute a 3072-dimensional vector. Its actual text — including any invented facts — is thrown away immediately after embedding. The final answer comes exclusively from real retrieved chunks, governed by the grounding system prompt. Hallucinations in the hypothetical cannot reach the user.
+
+The `[VALUE]`, `[DATE]`, `[AMOUNT]` placeholders in the prompt template ensure the hypothetical describes *structure and topic*, not specific invented facts — making the vector even more reliable.
+
+Enable with `USE_HYDE=true`. Takes effect immediately on the next request.
+
+→ See [Features](features.md#use_hyde--false) for the full explanation.
+
+---
+
+## CRAG — Corrective RAG
+
+Azure AI Search always returns the top-k results — even when no document in the index covers the query topic. The returned results have low relevance scores, but they still get passed to the LLM. The LLM attempts to answer from tangentially related content and may hallucinate or produce a confusing response.
+
+CRAG adds a relevance gate after retrieval:
+
+```
+Retrieve top-5 chunks
+    │
+    ├── Best normalised score ≥ threshold → proceed to generation
+    │
+    └── Best normalised score < threshold → return "no relevant info found"
+                                            (no LLM generation call, no hallucination)
+```
+
+Scores are normalised to a 0–1 scale: semantic reranker scores (0–4) are divided by 4; raw search scores are clamped to 0–1. The default threshold of 0.25 blocks retrieval where the best result is only weakly related.
+
+The gate result is shown in the "thinking" panel so users understand why a question returns no results.
+
+Enable with `USE_CRAG=true`. Tune the threshold with `CRAG_MIN_SCORE` (default 0.25).
+
+---
+
+## Contextual Retrieval
+
+When a chunk is embedded in isolation, the embedding captures only the text in that 128–512 token window. Context from the surrounding document — which section it belongs to, what entity is being described, what period it covers — is lost. This causes three retrieval problems:
+
+**Repeated text:** "The limit is $500 per quarter" appears in the travel expenses section, the equipment purchase section, and the entertainment policy section. All three chunks have nearly identical embeddings. Retrieval picks one semi-randomly.
+
+**Pronoun resolution:** "The Chairman stated that results exceeded expectations" — embedded alone, "The Chairman" has no identity. A query about a specific executive does not find this chunk.
+
+**Context dependency:** A chunk from page 23 of an annual report says "Revenue increased 12%." Which quarter? Which division? The embedding does not know.
+
+Contextual retrieval fixes this by asking the LLM to write a one-sentence description of where each chunk fits in the document, then prepending it before embedding:
+
+```
+Before:
+  "The limit is $500 per quarter."
+
+After (enriched content embedded):
+  "This chunk is from the Travel Expenses section of the Employee Expense Policy,
+   describing the quarterly spending limit for business travel reimbursements."
+  "The limit is $500 per quarter."
+```
+
+The embedding of the enriched text uniquely places this chunk near "travel expense limits" rather than near "equipment purchase limits" or "entertainment policy limits" — even though all three contain identical source text.
+
+The context sentence is generated once per chunk at ingestion time (not per query), so the cost is paid once and retrieval benefits on every subsequent query.
+
+Enable with `USE_CONTEXTUAL_RETRIEVAL=true`. Requires re-ingesting documents. Composes cleanly with parent-child chunking.
+
+→ See [Features](features.md#use_contextual_retrieval--false) for worked examples and cost details.
+
+---
+
+## Health Probes and Dependency Awareness
+
+A Container App process can be running and responsive while all Azure service dependencies (Search, Storage) are unreachable. Without health probes, the load balancer continues routing traffic to a broken instance, and every request fails with a 500 error until someone notices.
+
+This application exposes three health endpoints that give the platform different levels of signal:
+
+```
+GET /health/live   → Always 200 when the Python process can respond.
+                     Container Apps restarts the container if this fails.
+                     Never checks Azure dependencies — a transient Search outage
+                     should not cause a container restart.
+
+GET /health/ready  → 200 when Azure AI Search and Blob Storage are reachable.
+                     503 when either is unreachable.
+                     Container Apps stops routing traffic to this instance when
+                     it returns 503 — other healthy replicas absorb the load.
+
+GET /health        → Always 200. Body includes per-dependency status, active feature
+                     flags, and which rate-limit backend is running (memory or Redis).
+                     Use this in monitoring dashboards, not in Container Apps probes.
+```
+
+Container Apps is configured with a startup probe (90-second grace period for Azure client initialisation), a liveness probe (restart on process failure), and a readiness probe (remove from load balancing on dependency failure).
+
+---
+
+## Distributed Rate Limiting
+
+The rate limiter (`core/rate_limiter.py`) uses the JWT `oid` claim as the per-user bucket key, preventing users behind corporate NAT from sharing a limit. By default, each Container App replica maintains its own in-process counter — permissive enough for single-replica deployments.
+
+When Container Apps scales to multiple replicas, each replica has its own counter. A user could exceed the configured limit by having requests land on different replicas. Enabling `USE_REDIS_RATE_LIMIT=true` provisions Azure Cache for Redis and configures a shared counter store — all replicas read from and write to the same counter, making the limit exact regardless of replica count.
+
+---
+
+## Ingestion Dead-Letter Queue
+
+Azure Storage Queues have no built-in dead-letter mechanism. If a document consistently fails ingestion (corrupt file, unsupported format, API error), the queue message is left in place and retried indefinitely — every 10 minutes, forever. The document stays at "processing" status and no one is alerted.
+
+The ingestion job checks `message.dequeue_count` at the start of each run. When the count exceeds the configured maximum retries (default 3), the message is forwarded to a dedicated `ingestion-failed` queue, the document status is updated to "failed" with a reason, and the message is removed from the main queue. The retry loop stops. An Azure Monitor alert on the dead-letter queue depth notifies operators when documents need manual attention.

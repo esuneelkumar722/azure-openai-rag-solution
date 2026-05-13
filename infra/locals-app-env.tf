@@ -66,6 +66,13 @@ locals {
     CACHE_SIMILARITY_THRESHOLD       = tostring(var.cache_similarity_threshold)
     CACHE_TTL_SECONDS                = tostring(var.cache_ttl_seconds)
 
+    # Advanced RAG feature flags
+    USE_PARENT_CHILD_CHUNKING = tostring(var.use_parent_child_chunking)
+    USE_HYDE                  = tostring(var.use_hyde)
+    USE_CRAG                  = tostring(var.use_crag)
+    CRAG_MIN_SCORE            = tostring(var.crag_min_score)
+    USE_CONTEXTUAL_RETRIEVAL  = tostring(var.use_contextual_retrieval)
+
     # Ingestion reliability
     INGESTION_MAX_RETRIES = tostring(var.ingestion_max_retries)
 

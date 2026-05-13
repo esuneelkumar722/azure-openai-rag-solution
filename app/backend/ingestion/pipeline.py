@@ -89,10 +89,29 @@ class IngestionPipeline:
             pages = await self._enrich_with_figures(pages, figures, file_bytes)
 
         # Step 4 — Chunk
-        chunks = chunk_pages(pages=pages, title=filename, source_url=source_url, doc_id=doc_id)
+        # use_parent_child_chunking=True → 128-token child chunks each carrying a
+        # 512-token parent_content field for richer LLM context after retrieval.
+        chunks = chunk_pages(
+            pages=pages,
+            title=filename,
+            source_url=source_url,
+            doc_id=doc_id,
+            parent_child=self._settings.use_parent_child_chunking,
+        )
         for chunk in chunks:
             chunk.user_id = user_id
         logger.info("Created %d chunks from '%s'", len(chunks), filename)
+
+        # Step 4b — Contextual Retrieval (optional)
+        # Prepends a 1-sentence document-position description to each chunk's content
+        # before embedding, so the vector captures both content and its document context.
+        # Makes chunks with ambiguous or repeated text much more retrievable.
+        if self._settings.use_contextual_retrieval:
+            from ingestion.contextualizer import ChunkContextualizer
+            full_doc_text = " ".join(p.content for p in pages)
+            contextualizer = ChunkContextualizer(self._openai, self._settings)
+            chunks = await contextualizer.enrich(chunks, full_doc_text, filename)
+            logger.info("Contextualised %d chunks for '%s'", len(chunks), filename)
 
         # Step 5 — Embed
         logger.info("Generating embeddings for %d chunks", len(chunks))

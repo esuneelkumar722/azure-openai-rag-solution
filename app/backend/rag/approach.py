@@ -23,6 +23,8 @@ from models.search import SearchResult
 from openai import AsyncAzureOpenAI
 from opentelemetry import metrics, trace
 from rag.context_budget import fit_to_budget
+from rag.crag import evaluate_relevance
+from rag.hyde import HyDEGenerator
 from rag.query_rewriter import QueryRewriter
 from rag.retriever import Retriever
 
@@ -128,6 +130,7 @@ class RAGApproach:
     ) -> None:
         self._retriever = Retriever(search_client, openai_client, settings)
         self._query_rewriter = QueryRewriter(openai_client, settings)
+        self._hyde = HyDEGenerator(openai_client, settings)
         self._openai = openai_client
         self._settings = settings
         self._user_id = user_id
@@ -243,11 +246,31 @@ class RAGApproach:
 
             yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
 
+            # --- Step 3b: HyDE — generate a hypothetical answer for better vector search ---
+            # When use_hyde=true, we embed a fact-neutral hypothetical passage instead of
+            # the raw query. The hypothetical lives in the same embedding space as real
+            # document answers, closing the geometric gap between questions and answers.
+            # The hypothetical is discarded immediately after embedding — it never appears
+            # in the generation prompt or the user-facing response.
+            hyde_embedding: list[float] | None = None
+            if self._settings.use_hyde:
+                hyde_text = await self._hyde.generate(query)
+                hyde_embedding = await self._retriever.embed_query(hyde_text)
+                thoughts.append(ThoughtStep(
+                    title="HyDE hypothetical passage",
+                    description=f"{hyde_text}\n\n(Used only for vector search — discarded before generation)",
+                ))
+                yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
+
             # --- Step 4: Retrieve ---
-            # user_groups enables group-based ACL: a user sees documents tagged
-            # with any group they belong to, plus their own uploads and shared docs.
+            # BM25 keyword search always uses the real query text.
+            # Vector search uses the HyDE embedding when available, else embeds query inline.
             search_results: list[SearchResult] = await self._retriever.search(
-                query, overrides, user_id=self._user_id, user_groups=self._user_groups
+                query,
+                overrides,
+                user_id=self._user_id,
+                user_groups=self._user_groups,
+                query_embedding=hyde_embedding,   # None when use_hyde=false
             )
             logger.info("Retrieved %d chunks for query: %s", len(search_results), query[:80])
 
@@ -257,6 +280,37 @@ class RAGApproach:
                     description=f"{len(search_results)} chunks retrieved from Azure AI Search",
                 )
             ]
+
+            # --- Step 4b: CRAG relevance gate ---
+            # Checks whether the best-scoring result meets the minimum relevance threshold.
+            # If not, the retrieved documents are too tangential to produce a trustworthy
+            # answer — returning a clear "no relevant info" message prevents hallucination.
+            # Scores are normalised to 0–1 (reranker_score / 4.0 when semantic ranking is on).
+            if self._settings.use_crag and search_results:
+                is_relevant, best_score = evaluate_relevance(
+                    search_results, self._settings.crag_min_score
+                )
+                thoughts_with_sources.append(ThoughtStep(
+                    title="CRAG relevance check",
+                    description=(
+                        f"Best score: {best_score:.2f}/1.0 | "
+                        f"Threshold: {self._settings.crag_min_score} | "
+                        f"{'Passed ✓' if is_relevant else 'Blocked ✗'}"
+                    ),
+                ))
+                yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
+
+                if not is_relevant:
+                    no_info_msg = (
+                        "I wasn't able to find relevant information about this topic "
+                        "in the available documents. The materials I have access to "
+                        "don't appear to cover this subject directly.\n\n"
+                        "Try rephrasing your question, or check whether the relevant "
+                        "documents have been uploaded."
+                    )
+                    yield DeltaStreamChunk(content=no_info_msg).model_dump_json() + "\n"
+                    yield CitationsStreamChunk(citations=[]).model_dump_json() + "\n"
+                    return
 
             # --- Step 5: Apply context budget ---
             # Render the base prompt (no sources) to measure its fixed token cost, then

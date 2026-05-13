@@ -32,7 +32,7 @@ User types: "What dental coverage is included in the health plans?"
                                   │  (all guards pass)
                                   ▼
               ┌───────────────────────────────────────┐
-              │  rag/approach.py — 11 steps            │
+              │  rag/approach.py                       │
               └───────────────────────────────────────┘
                                   │
          Step 1                   │
@@ -52,13 +52,30 @@ User types: "What dental coverage is included in the health plans?"
                         return        Step 3: Query rewriting
                         cached        (rag/query_rewriter.py)
                         response           │
+                                      Step 3b: HyDE (optional)
+                                      (rag/hyde.py)
+                                      Generate hypothetical answer →
+                                      embed it → use vector for search
+                                      Hypothetical discarded after embedding
+                                           │
                                       Step 4: Hybrid retrieval
                                       (rag/retriever.py)
-                                      BM25 + HNSW + semantic ranker
+                                      BM25 uses original query
+                                      Vector search uses HyDE embedding
+                                      (or original embedding when HyDE is off)
+                                      + semantic ranker
+                                           │
+                                      Step 4b: CRAG gate (optional)
+                                      (rag/crag.py)
+                                      Best score ≥ threshold? → proceed
+                                      Best score < threshold? → return
+                                      "no relevant info" message
                                            │
                                       Step 5: Context budget
                                       (rag/context_budget.py)
                                       tiktoken: fit sources + history
+                                      sources use parent_content when
+                                      available (parent-child chunking)
                                            │
                                       Step 6: Build system prompt
                                       (rag/prompts/system.jinja2)
@@ -243,6 +260,33 @@ The rewritten query is shown in the "thoughts" panel in the UI so users can see 
 
 ---
 
+## Step 3b: HyDE — Hypothetical Document Embeddings (Optional — `rag/hyde.py`)
+
+When `USE_HYDE=true`, this step runs between query rewriting and retrieval.
+
+**The problem:** Embedding the user's question produces a vector in the "question" region of embedding space. Real document chunks live in the "answer" region — declarative, detailed, specific. Even for semantically related questions and answers, this geometric gap means the vector search may retrieve tangentially related documents instead of the one that directly answers the question.
+
+**What it does:** The LLM generates a short passage describing what a real answer to this question might look like. That passage is embedded instead of the question. The embedding now sits in the "answer" region — geometrically close to real document chunks — producing a much stronger vector match.
+
+```
+"What is our parental leave policy?"
+    ↓ LLM generates (temperature=0, fact-neutral):
+  "Employees are eligible for parental leave after [DURATION] of service.
+   The policy provides [NUMBER] weeks of paid leave following birth, adoption,
+   or foster placement. Part-time employees receive prorated leave."
+    ↓ Embed this passage → vector now in "policy statement" space
+    ↓ Vector search finds the real policy document
+    ↓ Hypothetical text discarded — never reaches the LLM or the user
+```
+
+The `[VALUE]`, `[DATE]`, `[AMOUNT]` placeholders in `rag/prompts/hyde.jinja2` ensure no specific facts are invented — only topic structure and terminology. This makes the embedding reliable even if the LLM cannot know the specific policy details.
+
+**BM25 is unaffected:** Keyword search always uses the original (rewritten) query. HyDE only changes the vector query component.
+
+**The HyDE hypothesis appears in the "thinking" panel** so users can see what passage was used to improve the search, with a note that it was discarded before generation.
+
+---
+
 ## Step 4: Hybrid Retrieval (`rag/retriever.py`)
 
 The (possibly rewritten) query is sent to Azure AI Search using hybrid search — BM25 keyword search and HNSW vector search combined.
@@ -324,6 +368,39 @@ results.append(SearchResult(
     reranker_score=doc.get("@search.reranker_score"),  # semantic ranker score (0-4)
 ))
 ```
+
+---
+
+## Step 4b: CRAG Relevance Gate (Optional — `rag/crag.py`)
+
+When `USE_CRAG=true`, this step runs immediately after retrieval.
+
+**The problem:** Azure AI Search always returns `top_k` results — even when no indexed document covers the query topic. When all results have low relevance scores, the LLM receives tangentially related chunks and either hallucinates an answer or produces a confusing response that mixes unrelated topics.
+
+**What it does:** The best relevance score across all retrieved results is checked against a threshold. Scores are normalised to a 0–1 scale:
+- Semantic reranker score (0–4): divided by 4
+- Raw BM25/vector score: clamped to 0–1
+
+If the best normalised score is below `CRAG_MIN_SCORE` (default 0.25), generation is blocked. The pipeline returns a clear message explaining that the topic is not covered by the available documents, rather than producing a hallucinated answer.
+
+```
+Retrieved 5 chunks:
+  best reranker_score = 0.8 → normalised = 0.8 / 4.0 = 0.20 < 0.25 (threshold)
+  → BLOCKED: "I wasn't able to find relevant information about this topic..."
+
+Retrieved 5 chunks:
+  best reranker_score = 2.4 → normalised = 2.4 / 4.0 = 0.60 ≥ 0.25 (threshold)
+  → PASSED: proceed to context budget and generation
+```
+
+The gate result is shown in the "thinking" panel: `"Best score: 0.20/1.0 | Threshold: 0.25 | Blocked ✗"`. This gives users immediate feedback instead of a slow, confusing hallucinated response.
+
+**Tuning the threshold:**
+- `CRAG_MIN_SCORE=0.15` — permissive, only blocks near-zero relevance
+- `CRAG_MIN_SCORE=0.25` — default, blocks the weakest quarter of retrieval quality
+- `CRAG_MIN_SCORE=0.40` — strict, requires moderately relevant documents
+
+**Cost:** Zero. CRAG is pure score arithmetic — no additional API call.
 
 ---
 

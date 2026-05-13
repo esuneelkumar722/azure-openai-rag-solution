@@ -9,15 +9,26 @@ class IndexFields:
     SOURCE_URL = "source_url"
     PAGE_NUMBER = "page_number"
     EMBEDDING = "embedding"
-    USER_ID = "user_id"    # per-user ACL: oid of the uploader (empty = shared)
-    GROUPS = "groups"      # group-based ACL: list of Azure AD group IDs that can access
+    USER_ID = "user_id"       # per-user ACL: oid of the uploader (empty = shared)
+    GROUPS = "groups"         # group-based ACL: list of Azure AD group IDs that can access
+    # Full parent passage stored alongside each child chunk (parent-child chunking).
+    # Empty string for chunks ingested without use_parent_child_chunking.
+    PARENT_CONTENT = "parent_content"
 
 
 class SearchResult(BaseModel):
     id: str
-    content: str
+    content: str          # child text (128 tokens when parent-child is on)
     title: str
     source_url: str
     page_number: int = 0
     score: float = 0.0
     reranker_score: float | None = None
+    # Full parent passage for LLM context. Empty when parent-child chunking is off
+    # or when the document was indexed before the feature was enabled.
+    parent_content: str = ""
+
+    @property
+    def llm_content(self) -> str:
+        """Returns parent_content for LLM generation when available, else content."""
+        return self.parent_content if self.parent_content else self.content

@@ -115,6 +115,56 @@ variable "content_safety_block_threshold" {
   description = "Severity threshold for blocking content (0-6). 4 = block medium and above."
 }
 
+# ── Advanced RAG feature flags ────────────────────────────────────────────────
+
+variable "use_parent_child_chunking" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Creates 128-token child chunks for embedding precision alongside 512-token parent
+    passages returned to the LLM for richer context. Requires re-ingesting documents.
+    Improves answer completeness by ~20–35% for multi-sentence questions.
+  EOT
+}
+
+variable "use_hyde" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Generates a fact-neutral hypothetical answer before vector search (HyDE technique).
+    Embeds the hypothetical to find geometrically closer document vectors, then discards it.
+    The LLM only ever sees real retrieved documents — hallucinations cannot reach the user.
+    Improves recall by ~15–30% for short or ambiguous queries.
+  EOT
+}
+
+variable "use_crag" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Blocks LLM generation when retrieved documents score below crag_min_score (CRAG technique).
+    Prevents hallucinated answers when the query topic is not covered by the indexed documents.
+    Returns a clear "no relevant information found" message instead of a confabulated answer.
+  EOT
+}
+
+variable "crag_min_score" {
+  type        = number
+  default     = 0.25
+  description = "Normalised 0–1 relevance threshold for CRAG. Below this score, generation is blocked."
+}
+
+variable "use_contextual_retrieval" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Prepends a 1-sentence document-position description to each chunk before embedding
+    (Anthropic Contextual Retrieval technique). Fixes retrieval failures for ambiguous or
+    repeated text. One LLM call per chunk during ingestion (~$0.005/100 chunks).
+    Requires re-ingesting documents to take effect on existing content.
+  EOT
+}
+
 variable "cors_extra_origins" {
   type        = string
   default     = ""

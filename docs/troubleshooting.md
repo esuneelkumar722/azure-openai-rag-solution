@@ -609,6 +609,106 @@ return StreamingResponse(
 
 ---
 
+---
+
+## Health Check and Readiness Issues
+
+### Readiness probe returning 503 — Container App removed from load balancing
+
+**Symptom:** The `GET /health/ready` endpoint returns `503 {"status":"not_ready","checks":{"search":"error: ...","storage":"ok"}}`. The Container App shows as "degraded" in the Azure portal.
+
+**What this means:** The readiness probe correctly detected that Azure AI Search or Blob Storage is unreachable. This is the probe working as intended — the instance is removed from load balancing until the dependency recovers.
+
+**Steps:**
+1. Check Azure AI Search status in the Azure portal for any service health events
+2. Verify the search endpoint in your env vars matches the deployed service: `echo $AZURE_SEARCH_ENDPOINT`
+3. Check managed identity role assignments: the app identity needs `Search Index Data Contributor` and `Search Service Contributor` on the search service
+4. For transient outages, the instance rejoins load balancing automatically once `/health/ready` returns 200 again
+
+### App shows "starting" for a long time after deployment
+
+**Symptom:** The startup probe keeps firing and the app does not become available for 60–90 seconds after deploying.
+
+**Cause:** The lifespan function in `core/azure_clients.py` initialises Azure clients and creates the search index schema — this involves several network calls to Azure services. The startup probe allows up to 90 seconds (18 × 5-second intervals) before declaring failure.
+
+**Normal behaviour:** 15–30 seconds startup time is expected on cold start. 60–90 seconds may indicate a slow managed-identity token exchange (IMDS probe delay) or slow Azure service response.
+
+**Fix:** If startup consistently exceeds 90 seconds, increase the `failure_count_threshold` on the `startup_probe` block in `infra/modules/container_apps/main.tf`.
+
+---
+
+## Ingestion Dead-Letter Queue Issues
+
+### A document is stuck in "processing" status and never completes
+
+**Symptom:** A user uploaded a file. The status store shows `status=processing` but the file never reaches `completed`. Checking the ingestion queue shows no active messages.
+
+**Cause:** The ingestion job failed more than `INGESTION_MAX_RETRIES` times (default 3). The message was forwarded to the `ingestion-failed` queue and the status was updated to `failed`. The status store may not have been updated if the DLQ write itself also failed.
+
+**Steps:**
+1. Check the status store directly: look up the filename in Azure Table Storage, table `ingstatus`
+2. Check the `ingestion-failed` queue in Azure Storage — the original Event Grid message will be there
+3. Check the Container Apps Job logs in Application Insights for the root cause error:
+   ```
+   az containerapp job logs show --name job-ingestion-dev --resource-group rg-aoairag-dev
+   ```
+4. Common root causes: corrupt PDF, Document Intelligence quota exceeded, embedding API rate limit
+
+### How to re-queue a document from the dead-letter queue
+
+After fixing the root cause (e.g. increasing Document Intelligence quota, fixing a corrupt file), re-queue the message manually:
+
+```bash
+# Get the message content from the dead-letter queue
+az storage message get \
+  --queue-name ingestion-failed \
+  --account-name <your-storage-account> \
+  --auth-mode login
+
+# Send it back to the main ingestion queue
+az storage message put \
+  --queue-name ingestion-events \
+  --account-name <your-storage-account> \
+  --content "<original-message-content>" \
+  --auth-mode login
+```
+
+---
+
+## Advanced RAG Feature Issues
+
+### HyDE enabled but answers seem worse than before
+
+**Symptom:** After enabling `USE_HYDE=true`, retrieval quality dropped for some questions.
+
+**Likely cause:** HyDE works best for questions where the answer structure differs significantly from the question structure. For very specific keyword queries (product names, document titles, exact phrases), the hypothetical answer may introduce noise. BM25 always uses the original query, but the vector component is replaced.
+
+**Fix:** HyDE and standard query rewriting are independent. Try enabling `USE_QUERY_REWRITING=true` alongside HyDE for multi-turn, or disable HyDE for a keyword-heavy document set and re-evaluate.
+
+### CRAG blocking all queries — no answers returned
+
+**Symptom:** After enabling `USE_CRAG=true`, almost every question returns "I wasn't able to find relevant information."
+
+**Cause:** `CRAG_MIN_SCORE=0.25` may be too strict for your document set, especially if semantic ranking is not enabled (`USE_SEMANTIC_RANKER=false`). Without semantic ranking, `reranker_score` is `null` and the raw BM25/vector score is used — these often fall below 0.25 for dense technical documents.
+
+**Fix options:**
+- Lower the threshold: `CRAG_MIN_SCORE=0.10`
+- Enable semantic ranking: `USE_SEMANTIC_RANKER=true` (provides more reliable 0–4 scores)
+- Check the "thinking" panel in the UI — it shows the exact score and threshold for each query
+
+### Contextual retrieval is very slow during ingestion
+
+**Symptom:** After enabling `USE_CONTEXTUAL_RETRIEVAL=true`, document ingestion takes significantly longer.
+
+**Expected behaviour:** Each chunk requires one LLM call. For a 100-page document with ~400 chunks, this is 400 calls batched at 20 concurrent. With Azure OpenAI at typical latency, expect 30–90 seconds of additional time per 100 pages.
+
+**If it is too slow:**
+- Reduce `_MAX_CONCURRENT` in `ingestion/contextualizer.py` if you are hitting rate limits
+- Increase it (up to your TPM quota) if your Azure OpenAI deployment has high throughput capacity
+- For large batch ingestion via `prepdocs.py`, run it overnight or increase Container Apps Job CPU/memory
+
+---
+
 ## Getting Help
 
 If you encounter an error not listed here:

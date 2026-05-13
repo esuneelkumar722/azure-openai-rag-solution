@@ -621,15 +621,19 @@ phase = "idle"       → action bar (feedback, analysis, export) appears
 | How does the RAG pipeline work? | `rag/approach.py` (orchestrator, 11 steps) |
 | How does search work? | `rag/retriever.py` (hybrid search + ACL filter) |
 | How does query rewriting work? | `rag/query_rewriter.py` + `rag/prompts/query_rewrite.jinja2` |
-| How does rate limiting work? | `core/rate_limiter.py` (slowapi, JWT oid as bucket key) |
+| How does rate limiting work? | `core/rate_limiter.py` (slowapi, JWT oid as bucket key; Redis backend when `USE_REDIS_RATE_LIMIT=true`) |
+| How do health probes work? | `api/health.py` — `/health/live` (liveness), `/health/ready` (readiness with dep check), `/health` (full status) |
 | How does content safety filtering work? | `core/content_safety.py` (`check_text()`) + `api/chat.py` Gate 1 + `rag/approach.py` Gate 2 |
 | How does context budget trimming work? | `rag/context_budget.py` (`fit_to_budget()`) |
 | How does semantic caching work? | `rag/semantic_cache.py` (`SemanticCache` — lookup + store) |
+| How does HyDE work? | `rag/hyde.py` (`HyDEGenerator.generate()`) + `rag/prompts/hyde.jinja2` |
+| How does the relevance gate work? | `rag/crag.py` (`evaluate_relevance()` — score normalisation + threshold check) |
 | How are documents parsed? | `ingestion/document_parser.py` (Doc Intelligence wrapper) |
-| How are chunks created? | `ingestion/chunker.py` (tiktoken-based splitting) |
+| How are chunks created? | `ingestion/chunker.py` — `_chunk_flat()` (standard) or `_chunk_hierarchical()` (parent-child) |
+| How does contextual retrieval enrichment work? | `ingestion/contextualizer.py` (`ChunkContextualizer.enrich()` — parallel LLM calls with semaphore) |
 | How are embeddings generated? | `ingestion/embedder.py` (batched, with retry) |
-| How does the search index get updated? | `ingestion/indexer.py` (schema + upsert) |
-| How does event-driven ingestion work? | `ingestion/job_runner.py` (Container Apps Job entry point) |
+| How does the search index get updated? | `ingestion/indexer.py` (schema + upsert, includes `parent_content` field) |
+| How does event-driven ingestion work? | `ingestion/job_runner.py` (Container Apps Job entry point, includes dead-letter queue guard) |
 | How is status tracked? | `ingestion/status_store.py` (Azure Table Storage) |
 | How is user feedback stored? | `ingestion/feedback_store.py` (Azure Table Storage) |
 | How does conversation history work? | `chat_history/cosmos.py` (Cosmos DB) |

@@ -113,6 +113,35 @@ class Settings(BaseSettings):
     # automatically — the job runner checks it on every receive.
     ingestion_max_retries: int = 3
 
+    # ----- Advanced RAG Feature Flags -----
+
+    # Parent-Child Chunking
+    # Creates 128-token child chunks for precise retrieval embeddings, each carrying
+    # a 512-token parent_content field used for richer LLM context.
+    # Requires re-ingesting documents to take effect on existing content.
+    use_parent_child_chunking: bool = False
+
+    # HyDE (Hypothetical Document Embeddings)
+    # Generates a hypothetical answer passage before vector search.
+    # The hypothetical is embedded to find closer document vectors, then discarded.
+    # Only the real retrieved documents reach the LLM — hallucinations cannot propagate.
+    use_hyde: bool = False
+
+    # CRAG (Corrective RAG)
+    # Blocks generation when all retrieved documents score below crag_min_score.
+    # Prevents hallucinated answers on off-topic questions.
+    use_crag: bool = False
+    # Normalised 0–1 relevance threshold (reranker_score/4 or clamped search score).
+    # 0.25 blocks the bottom quarter of retrieval quality; raise to 0.40 for stricter gating.
+    crag_min_score: float = 0.25
+
+    # Contextual Retrieval
+    # Prepends a 1-sentence document-position description to each chunk before embedding.
+    # Improves retrieval for ambiguous or repeated text (e.g. "The limit is $500 per quarter").
+    # One LLM call per chunk during ingestion; ~$0.005 per 100 chunks.
+    # Requires re-ingesting documents to take effect on existing content.
+    use_contextual_retrieval: bool = False
+
     # ----- Feature Flags -----
     use_vectors: bool = True
     use_semantic_ranker: bool = True

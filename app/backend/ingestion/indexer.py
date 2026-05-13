@@ -47,7 +47,13 @@ async def ensure_index(index_client: SearchIndexClient, index_name: str) -> None
 
     fields = [
         SimpleField(name=IndexFields.ID, type=SearchFieldDataType.String, key=True),
+        # content = child text (128 tokens) when parent-child is on; full chunk otherwise.
+        # This is the text that gets embedded — kept small for retrieval precision.
         SearchableField(name=IndexFields.CONTENT, type=SearchFieldDataType.String),
+        # parent_content = full 512-token parent passage used for LLM generation.
+        # Empty string for documents ingested without use_parent_child_chunking.
+        # Stored but not embedded — the child's content embedding handles retrieval.
+        SearchableField(name=IndexFields.PARENT_CONTENT, type=SearchFieldDataType.String),
         SearchableField(
             name=IndexFields.TITLE,
             type=SearchFieldDataType.String,
@@ -127,11 +133,13 @@ async def upsert_chunks(
         {
             IndexFields.ID: chunk.id,
             IndexFields.CONTENT: chunk.content,
+            # parent_content is empty string when parent-child chunking is off — stored as-is
+            IndexFields.PARENT_CONTENT: chunk.parent_content,
             IndexFields.TITLE: chunk.title,
             IndexFields.SOURCE_URL: chunk.source_url,
             IndexFields.PAGE_NUMBER: chunk.page_number,
             IndexFields.USER_ID: chunk.user_id,
-            IndexFields.GROUPS: chunk.groups,  # list of Azure AD group IDs (empty = shared)
+            IndexFields.GROUPS: chunk.groups,
             IndexFields.EMBEDDING: chunk.embedding,
         }
         for chunk in chunks
