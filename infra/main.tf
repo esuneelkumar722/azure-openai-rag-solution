@@ -103,6 +103,18 @@ module "container_registry" {
   tags                = local.tags
 }
 
+# Azure Cache for Redis — provisioned only when use_redis_rate_limit = true.
+# Enables distributed rate-limit counters shared across all Container App replicas.
+module "redis" {
+  count  = var.use_redis_rate_limit ? 1 : 0
+  source = "./modules/redis"
+
+  resource_group_name = azurerm_resource_group.main.name
+  location            = var.location
+  redis_name          = local.names.redis
+  tags                = local.tags
+}
+
 module "container_apps" {
   source = "./modules/container_apps"
 
@@ -118,6 +130,8 @@ module "container_apps" {
   container_memory           = var.container_memory
   app_env_vars               = local.app_env_vars
   resource_group_id          = azurerm_resource_group.main.id
+  # try() returns "" when module.redis has count=0 (flag off) — triggers MemoryStorage fallback.
+  redis_url                  = try(module.redis[0].tls_connection_string, "")
   tags                       = local.tags
 }
 
@@ -306,6 +320,7 @@ module "ingestion_job" {
   storage_account_name         = module.storage.storage_account_name
   storage_connection_string    = module.storage.primary_connection_string
   documents_container_name     = "documents"
+  ingestion_max_retries        = var.ingestion_max_retries
   app_env_vars                 = local.app_env_vars
   tags                         = local.tags
 }
@@ -323,6 +338,14 @@ resource "azurerm_role_assignment" "mi_queue_processor" {
   principal_id         = local.mi_principal_id
 }
 
+# Sender role — allows the ingestion job to enqueue failed messages to the DLQ.
+# Storage Queue Data Message Processor only grants read/delete; enqueue needs Sender.
+resource "azurerm_role_assignment" "mi_queue_sender" {
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Queue Data Message Sender"
+  principal_id         = local.mi_principal_id
+}
+
 resource "azurerm_role_assignment" "dev_queue_reader" {
   count                = local.assign_to_user ? 1 : 0
   scope                = module.storage.storage_account_id
@@ -334,6 +357,13 @@ resource "azurerm_role_assignment" "dev_queue_processor" {
   count                = local.assign_to_user ? 1 : 0
   scope                = module.storage.storage_account_id
   role_definition_name = "Storage Queue Data Message Processor"
+  principal_id         = var.user_object_id
+}
+
+resource "azurerm_role_assignment" "dev_queue_sender" {
+  count                = local.assign_to_user ? 1 : 0
+  scope                = module.storage.storage_account_id
+  role_definition_name = "Storage Queue Data Message Sender"
   principal_id         = var.user_object_id
 }
 

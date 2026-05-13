@@ -115,6 +115,38 @@ variable "content_safety_block_threshold" {
   description = "Severity threshold for blocking content (0-6). 4 = block medium and above."
 }
 
+variable "cors_extra_origins" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+    Comma-separated list of additional CORS origins (beyond http://localhost:5173).
+    Only needed when the API is called from a domain separate from the Container App URL.
+    Example: "https://staging.mycompany.com,https://admin.mycompany.com"
+  EOT
+}
+
+variable "ingestion_max_retries" {
+  type        = number
+  default     = 3
+  description = "Maximum delivery attempts before a queue message is forwarded to the dead-letter queue (ingestion-failed). Azure Storage Queue dequeue_count is checked on each receive."
+}
+
+variable "use_redis_rate_limit" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Provisions Azure Cache for Redis (Basic C0) and enables distributed rate limiting
+    shared across all Container App replicas.
+
+    When false (default): each replica tracks its own in-process counters. Users can
+    slightly exceed the configured limit if requests land on different replicas — still
+    prevents runaway abuse but is not strictly enforced at scale.
+
+    When true: all replicas share one Redis counter per user, making the rate limit
+    exact regardless of how many replicas Container Apps spins up.
+  EOT
+}
+
 variable "use_integrated_vectorization" {
   type    = bool
   default = false

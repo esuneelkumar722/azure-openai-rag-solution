@@ -24,3 +24,14 @@ variable "resource_group_id" {
   type        = string
   description = "Resource group resource ID — needed to grant Contributor role for Terraform CI/CD."
 }
+
+variable "redis_url" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = <<-EOT
+    TLS Redis connection URL (rediss://...) for distributed rate-limit counters.
+    When set, the URL is stored as a Container App secret and injected as REDIS_URL.
+    When empty (default), the app falls back to per-process MemoryStorage.
+  EOT
+}

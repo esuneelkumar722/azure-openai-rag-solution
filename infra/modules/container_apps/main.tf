@@ -74,6 +74,16 @@ resource "azurerm_container_app" "backend" {
     identity = azurerm_user_assigned_identity.main.id
   }
 
+  # Redis connection string stored as a secret (not a plain env var) so it
+  # does not appear in Container Apps environment variable listings.
+  dynamic "secret" {
+    for_each = var.redis_url != "" ? [1] : []
+    content {
+      name  = "redis-url"
+      value = var.redis_url
+    }
+  }
+
   ingress {
     external_enabled = true
     target_port      = 8000
@@ -103,6 +113,51 @@ resource "azurerm_container_app" "backend" {
       env {
         name  = "AZURE_CLIENT_ID"
         value = azurerm_user_assigned_identity.main.client_id
+      }
+
+      # Inject Redis URL via secretRef so the value stays masked in the portal.
+      dynamic "env" {
+        for_each = var.redis_url != "" ? [1] : []
+        content {
+          name        = "REDIS_URL"
+          secret_name = "redis-url"
+        }
+      }
+
+      # ── Health Probes ────────────────────────────────────────────────────────
+      # startup_probe: allows up to 90s (18 × 5s) for the lifespan function to
+      # finish initialising Azure clients before liveness kicks in.
+      startup_probe {
+        transport        = "HTTP"
+        path             = "/health/live"
+        port             = 8000
+        interval_seconds = 5
+        timeout          = 3
+        failure_count_threshold = 18
+      }
+
+      # liveness_probe: restarts the container if the process stops responding.
+      # Uses /health/live (always 200) — not the dependency-checking /health/ready.
+      liveness_probe {
+        transport        = "HTTP"
+        path             = "/health/live"
+        port             = 8000
+        interval_seconds = 15
+        timeout          = 5
+        failure_count_threshold = 3
+      }
+
+      # readiness_probe: removes the instance from load balancing when an Azure
+      # service dependency is unreachable. Uses /health/ready which pings Search
+      # and Blob Storage and returns 503 if either is down.
+      readiness_probe {
+        transport               = "HTTP"
+        path                    = "/health/ready"
+        port                    = 8000
+        interval_seconds        = 30
+        timeout                 = 10
+        failure_count_threshold = 3
+        success_count_threshold = 1
       }
     }
   }

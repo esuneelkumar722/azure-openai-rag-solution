@@ -117,17 +117,39 @@ The format is `N/period` where period can be `second`, `minute`, `hour`, or `day
 
 ### Storage Backend and Horizontal Scaling
 
-By default, `slowapi` uses in-process `MemoryStorage`. Each Container App replica tracks its own counters independently. For a single-replica deployment this is fine. For strict multi-replica enforcement:
+By default, `slowapi` uses in-process `MemoryStorage`. Each Container App replica tracks its own counters independently. When Container Apps auto-scales to 3 replicas, a user configured for `20/minute` can effectively make 60 requests per minute — the limit is not enforced across replicas.
 
-```python
-# core/rate_limiter.py — swap to a shared Redis backend
-limiter = Limiter(
-    key_func=_rate_limit_key,
-    storage_uri="redis://<your-redis-host>:6380",
-)
+The fix is a shared Redis counter store. Enable it with one Terraform flag:
+
+```hcl
+# terraform.tfvars
+use_redis_rate_limit = true
 ```
 
-This uses the `limits` library's Redis backend to share counters across all replicas. For most deployments, per-process limiting is acceptable — users can slightly exceed the limit if requests land on different replicas, but the limit still prevents runaway abuse.
+This provisions **Azure Cache for Redis** (Basic C0 tier, ~$16/month) and injects `REDIS_URL` as a Container App secret. The Python side (`core/rate_limiter.py`) detects the variable at startup and switches to the Redis backend automatically:
+
+```
+REDIS_URL set   → Limiter(storage_uri="rediss://...")  ← shared, exact
+REDIS_URL empty → Limiter()                            ← per-process, permissive
+```
+
+On startup the log will confirm which backend is active:
+
+```
+INFO  Rate limiter: Redis backend — counters shared across all replicas.
+# or
+WARN  Rate limiter: per-process MemoryStorage. Set use_redis_rate_limit=true ...
+```
+
+**When to enable Redis:**
+- Your Container App is configured for more than 1 replica (manually or via auto-scale)
+- Rate limiting is a cost-control mechanism (Azure OpenAI billing per token)
+- You need strict per-user enforcement (compliance, tiered access)
+
+**When MemoryStorage is acceptable:**
+- Single-replica deployment (dev environments, low traffic)
+- Rate limiting is only a soft guard against accidental runaway scripts
+- Cost of Redis ($16/month) is not justified
 
 ---
 
@@ -576,13 +598,217 @@ Check App Insights logs for `"Semantic cache HIT"` messages to confirm cache hit
 
 ---
 
+---
+
+## 5. Health Checks and Container Probes
+
+### The Problem: Silent Broken Instances
+
+When an Azure service dependency (Search, Storage) has a transient outage, the Container App process stays alive and the load balancer keeps routing traffic to it. Every request returns a 500 error. Without probes, there is no automatic mechanism to detect and remove the broken instance.
+
+The original `/health` endpoint always returned `{"status": "ok"}` — it told the platform the app was healthy even when Azure AI Search was completely unreachable.
+
+### The Solution: Three-Tier Health Endpoints
+
+Three endpoints serve three distinct purposes:
+
+```
+GET /health/live   → Liveness probe
+                     Always 200 if the Python process is running.
+                     Container Apps restarts the container if this fails.
+                     Does NOT check Azure dependencies (a slow Search call
+                     here would cause unnecessary container restarts).
+
+GET /health/ready  → Readiness probe
+                     200 = Search and Blob Storage reachable.
+                     503 = at least one critical dependency is down.
+                     Container Apps stops routing traffic to this instance
+                     when it returns 503 — other healthy instances absorb the load.
+
+GET /health        → Detailed status (monitoring dashboards)
+                     Always returns 200. Body contains per-check status,
+                     feature flag snapshot, and rate-limit backend mode.
+                     Use this in Application Insights / Grafana queries.
+```
+
+**Why separate liveness from readiness?**
+
+If the liveness probe checked dependencies and a brief Search hiccup (30 seconds) returned 503, Container Apps would restart the container — killing in-flight streaming responses and causing a full cold-start delay. That is worse than the outage itself. Liveness (`/health/live`) only checks that the process can respond. Readiness (`/health/ready`) stops traffic routing without restarting.
+
+### Implementation
+
+`api/health.py` checks Search and Storage in parallel with a 5-second timeout per check:
+
+```python
+search_status, storage_status = await asyncio.gather(
+    _check_search(request),    # GET index definition — no documents scanned
+    _check_storage(request),   # GET container properties — no blobs read
+)
+all_ok = search_status == "ok" and storage_status == "ok"
+return JSONResponse(body, status_code=200 if all_ok else 503)
+```
+
+The Container Apps probes are configured in `infra/modules/container_apps/main.tf`:
+
+| Probe | Path | Interval | Failure threshold | Behaviour on fail |
+|-------|------|----------|------------------|------------------|
+| Startup | `/health/live` | 5 s | 18 (= 90 s grace) | Keeps retrying |
+| Liveness | `/health/live` | 15 s | 3 | Restarts container |
+| Readiness | `/health/ready` | 30 s | 3 | Removes from load balancer |
+
+The startup probe gives the lifespan function up to 90 seconds (18 × 5 s) to initialise all Azure clients before the liveness probe kicks in. Without this, a slow managed-identity token exchange at startup would immediately trigger a restart loop.
+
+### Verifying the Health Endpoints
+
+```bash
+# Liveness — always 200
+curl http://localhost:8000/health/live
+# {"status":"alive","version":"0.1.0"}
+
+# Readiness — 200 when Azure services are reachable
+curl http://localhost:8000/health/ready
+# {"status":"ready","checks":{"search":"ok","storage":"ok"}}
+
+# Detailed status — for dashboards
+curl http://localhost:8000/health
+# {"status":"healthy","version":"0.1.0","timestamp":"...","rate_limit_backend":"memory",
+#  "checks":{"search":"ok","storage":"ok"},"feature_flags":{...}}
+```
+
+When Search is down, `/health/ready` returns:
+```json
+HTTP 503
+{"status":"not_ready","checks":{"search":"error: ServiceRequestError","storage":"ok"}}
+```
+
+---
+
+## 6. Ingestion Reliability — Dead-Letter Queue
+
+### The Problem: Infinite Retry Loops
+
+Azure Storage Queues have no built-in dead-letter mechanism (unlike Azure Service Bus). When a queue message causes the ingestion job to fail, the current behaviour is:
+
+1. Job fails → exits with code 1
+2. Message visibility timeout (10 min) expires
+3. KEDA sees queue depth = 1 → starts a new job
+4. Job fails again → repeat forever
+
+A corrupted PDF, an unsupported file format, or a Document Intelligence quota error will trigger this loop indefinitely. There is no notification and the user's document stays in "processing" status permanently.
+
+### The Solution: dequeue_count Guard + Dead-Letter Queue
+
+Azure Storage Queue tracks `message.dequeue_count` — how many times a message has been received (including the current attempt). The job runner checks this counter at the start, before any expensive work:
+
+```
+dequeue_count ≤ INGESTION_MAX_RETRIES (default 3) → proceed with ingestion
+dequeue_count >  INGESTION_MAX_RETRIES             → forward to ingestion-failed,
+                                                     update status to "failed",
+                                                     delete from main queue
+```
+
+A dedicated `ingestion-failed` queue is provisioned by Terraform (`infra/modules/ingestion_job/main.tf`). The managed identity receives the `Storage Queue Data Message Sender` RBAC role to enqueue to it.
+
+### Flow After the Fix
+
+```
+Upload corrupt.pdf
+  ↓
+Attempt 1 (dequeue_count=1 ≤ 3): Document Intelligence returns 400 → job exits(1)
+  ↓ (10 min later)
+Attempt 2 (dequeue_count=2 ≤ 3): same error → job exits(1)
+  ↓ (10 min later)
+Attempt 3 (dequeue_count=3 ≤ 3): same error → job exits(1)
+  ↓ (10 min later)
+Attempt 4 (dequeue_count=4 > 3): DLQ guard triggers →
+  • Message forwarded to ingestion-failed queue
+  • Status store updated: status="failed", error="Exceeded maximum retry attempts (3)..."
+  • Message deleted from ingestion-events queue
+  • User now sees "failed" in the UI instead of "processing"
+```
+
+Total time before giving up: 3 × 10 minutes = 30 minutes. No container resources consumed after that.
+
+### Configuration
+
+```bash
+# .env / Terraform env var
+INGESTION_MAX_RETRIES=3   # default — adjust based on transient error frequency
+```
+
+```hcl
+# terraform.tfvars
+ingestion_max_retries = 3
+```
+
+### Monitoring Failed Ingestions
+
+Set an Azure Monitor alert on the `ingestion-failed` queue depth:
+
+```
+Resource: your Storage Account
+Metric:   QueueMessageCount
+Filter:   Queue name = ingestion-failed
+Threshold: > 0
+Action:   Email / Teams webhook
+```
+
+This notifies you within minutes when a document fails. Inspect the original message in the DLQ to find the blob name, check the job logs in Application Insights for the root cause, and decide whether to re-queue or delete.
+
+---
+
+## 7. CORS Configuration
+
+### Why CORS Matters
+
+CORS (Cross-Origin Resource Sharing) controls which browser origins are allowed to call the API. The hardcoded `allow_origins=["http://localhost:5173"]` in the original code had two issues:
+
+1. Not configurable — adding a staging frontend domain required a code change and redeploy
+2. Surprising in production — developers calling the live API from a browser tool saw CORS errors
+
+**Note:** In production, the React frontend is served from the same Container App URL as the API (same origin). Browser CORS does not apply to same-origin requests. The CORS configuration only matters when calling the API from a *different* domain.
+
+### Fix: Environment-Controlled Origins
+
+`CORS_ALLOWED_ORIGINS` is a comma-separated list of allowed origins read from config:
+
+```python
+# app/backend/app.py
+allowed_origins = [o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, ...)
+```
+
+**Default (covers local development):**
+```bash
+CORS_ALLOWED_ORIGINS=http://localhost:5173
+```
+
+**Adding a staging frontend domain:**
+```bash
+CORS_ALLOWED_ORIGINS=http://localhost:5173,https://staging.mycompany.com
+```
+
+**Terraform (for additional origins beyond localhost):**
+```hcl
+# terraform.tfvars
+cors_extra_origins = "https://staging.mycompany.com"
+```
+
+Terraform automatically prepends `http://localhost:5173` and passes the combined list as `CORS_ALLOWED_ORIGINS`. No code change required.
+
+---
+
 ## Summary
 
-| Feature | Problem Solved | Where | Default Off/On |
-|---------|---------------|-------|---------------|
-| Rate limiting | Abuse, runaway costs, quota exhaustion | `core/rate_limiter.py` | On (20/min) |
-| Context budget | 400 errors from token overflow in long conversations | `rag/context_budget.py` | On always |
+| Feature | Problem Solved | Where | Default |
+|---------|---------------|-------|---------|
+| Rate limiting (Memory) | Abuse, quota exhaustion | `core/rate_limiter.py` | On (20/min, per-process) |
+| Rate limiting (Redis) | Bypass via multi-replica | `core/rate_limiter.py` + `infra/modules/redis/` | Off (opt-in via flag) |
+| Context budget | 400 errors from token overflow | `rag/context_budget.py` | Always on |
 | Content safety | Harmful input/output filtering | `core/content_safety.py` | Off (opt-in) |
-| Semantic cache | Repeated work, unnecessary token costs | `rag/semantic_cache.py` | Off (opt-in) |
+| Semantic cache | Repeated work, token costs | `rag/semantic_cache.py` | Off (opt-in) |
+| Health probes | Silent broken instances | `api/health.py` + Container Apps Terraform | Always on |
+| Dead-letter queue | Infinite retry on bad documents | `ingestion/job_runner.py` + `ingestion-failed` queue | Always on (max 3 retries) |
+| CORS configuration | Hardcoded allowed origins | `app.py` + `CORS_ALLOWED_ORIGINS` env var | localhost:5173 |
 
-All four features are designed to be transparent to normal users — they only activate at the edges. Rate limits and safety gates are invisible when not triggered. Context budget management is invisible when the conversation fits within the window. The semantic cache is invisible by design — the response looks identical whether it came from GPT or the cache.
+All features are transparent to healthy normal usage — they only activate at the edges of the system.

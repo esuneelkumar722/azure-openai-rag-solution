@@ -4,7 +4,7 @@ job_runner.py — Entry point for the Container Apps Job.
 HOW IT WORKS:
   1. Azure Event Grid watches the blob storage "documents" container.
   2. When a new file is uploaded, Event Grid sends a BlobCreated event
-     to a Storage Queue.
+     to a Storage Queue (ingestion-events).
   3. KEDA detects messages in the queue and starts a fresh container
      running THIS script.
   4. This script reads one message, extracts the blob name, downloads the
@@ -14,12 +14,29 @@ HOW IT WORKS:
      On failure: leaves the message — it becomes visible again after the
      visibility timeout and KEDA retries.
 
+DEAD-LETTER QUEUE (DLQ):
+  Azure Storage Queues track message.dequeue_count — how many times a
+  message has been received (including the current attempt). When a blob
+  consistently fails (corrupt file, unsupported format, Doc Intelligence
+  error), the message would retry indefinitely without a cap.
+
+  This script checks dequeue_count BEFORE doing any expensive work:
+    - dequeue_count <= INGESTION_MAX_RETRIES  → proceed with ingestion
+    - dequeue_count >  INGESTION_MAX_RETRIES  → forward to ingestion-failed
+                                                queue and delete from main queue
+
+  The ingestion-failed queue is provisioned by Terraform (modules/ingestion_job).
+  Operators can inspect it, re-queue messages manually, or set an Azure Monitor
+  alert on queue depth > 0.
+
 Environment variables (all set via Terraform → Container Apps Job):
   AZURE_STORAGE_ACCOUNT, AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT,
   AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
   AZURE_OPENAI_API_VERSION, AZURE_SEARCH_ENDPOINT, AZURE_SEARCH_INDEX_NAME,
-  INGESTION_QUEUE_NAME (default: ingestion-events),
-  AZURE_CLIENT_ID (managed identity for DefaultAzureCredential)
+  INGESTION_QUEUE_NAME        (default: ingestion-events),
+  INGESTION_FAILED_QUEUE_NAME (default: ingestion-failed),
+  INGESTION_MAX_RETRIES       (default: 3),
+  AZURE_CLIENT_ID             (managed identity for DefaultAzureCredential)
 """
 
 import asyncio
@@ -44,6 +61,7 @@ load_dotenv()
 
 from core.config import settings  # noqa: E402  (must load .env before importing settings)
 from ingestion.pipeline import IngestionPipeline  # noqa: E402
+from ingestion.status_store import IngestionStatusStore  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -51,10 +69,40 @@ logging.basicConfig(
 )
 logger = logging.getLogger("job_runner")
 
-_QUEUE_NAME = os.environ.get("INGESTION_QUEUE_NAME", "ingestion-events")
+_QUEUE_NAME        = os.environ.get("INGESTION_QUEUE_NAME", "ingestion-events")
+_FAILED_QUEUE_NAME = os.environ.get("INGESTION_FAILED_QUEUE_NAME", "ingestion-failed")
+_MAX_RETRIES       = int(os.environ.get("INGESTION_MAX_RETRIES", str(settings.ingestion_max_retries)))
+
 # Message stays invisible for 10 minutes while the job processes it.
 # If the job crashes, the message reappears after this timeout for retry.
 _VISIBILITY_TIMEOUT_SECONDS = 600
+
+
+async def _send_to_dlq(
+    queue_client: QueueClient,
+    credential: DefaultAzureCredential,
+    message_content: str,
+    blob_name: str | None,
+    dequeue_count: int,
+) -> None:
+    """Forward a poison message to the dead-letter queue and log the failure."""
+    storage_account = settings.azure_storage_account
+    dlq_url = f"https://{storage_account}.queue.core.windows.net/{_FAILED_QUEUE_NAME}"
+    dlq_client = QueueClient(dlq_url, credential=credential)
+    try:
+        await dlq_client.send_message(message_content)
+        logger.error(
+            "Poison message forwarded to DLQ '%s' after %d attempts (blob: %s).",
+            _FAILED_QUEUE_NAME, dequeue_count, blob_name or "<unparseable>",
+        )
+    except Exception as exc:
+        # If the DLQ send fails, log and continue — we still delete from main queue
+        # to prevent infinite retry. The original message content is in the logs.
+        logger.error(
+            "Failed to forward message to DLQ '%s': %s. "
+            "Original message content (for manual recovery): %s",
+            _FAILED_QUEUE_NAME, exc, message_content[:500],
+        )
 
 
 async def run() -> None:
@@ -78,7 +126,52 @@ async def run() -> None:
         await credential.close()
         return
 
-    # --- Parse Event Grid envelope ---
+    # ── Dead-letter guard ────────────────────────────────────────────────────
+    # Check dequeue_count BEFORE any expensive work.
+    # dequeue_count is 1 on the first receive, 2 on the first retry, etc.
+    # We forward to the DLQ after MAX_RETRIES failed attempts, meaning
+    # dequeue_count will be MAX_RETRIES + 1 when we receive it here for the
+    # last time and route it away.
+    if message.dequeue_count > _MAX_RETRIES:
+        # Try to extract blob_name so we can update the status store.
+        # If parsing fails we still move the message — just without status update.
+        blob_name_for_dlq: str | None = None
+        try:
+            raw = base64.b64decode(message.content).decode("utf-8")
+            events = json.loads(raw)
+            event = events[0] if isinstance(events, list) else events
+            subject: str = event.get("subject", "")
+            if "/blobs/" in subject:
+                blob_name_for_dlq = subject.split("/blobs/", 1)[1]
+        except Exception:
+            pass  # best-effort — DLQ routing proceeds regardless
+
+        await _send_to_dlq(
+            queue_client, credential, message.content, blob_name_for_dlq, message.dequeue_count
+        )
+
+        # Update status store so the user sees "failed" instead of "processing" forever.
+        if blob_name_for_dlq:
+            try:
+                status_store = IngestionStatusStore(
+                    storage_account=settings.azure_storage_account,
+                    credential=credential,
+                )
+                await status_store.set_failed(
+                    blob_name_for_dlq,
+                    error=(
+                        f"Exceeded maximum retry attempts ({_MAX_RETRIES}). "
+                        "File moved to dead-letter queue. Check job logs for the root cause."
+                    ),
+                )
+            except Exception as exc:
+                logger.warning("Could not update status store for '%s': %s", blob_name_for_dlq, exc)
+
+        await queue_client.delete_message(message)
+        await credential.close()
+        return
+
+    # ── Parse Event Grid envelope ────────────────────────────────────────────
     blob_name: str | None = None
     try:
         # Storage Queue receives base64-encoded JSON from Event Grid
@@ -98,7 +191,8 @@ async def run() -> None:
             blob_name = subject.split("/blobs/", 1)[1]
     except Exception as exc:
         logger.error("Failed to parse queue message: %s", exc)
-        # Leave message in queue — it will retry after visibility timeout
+        # Leave message in queue — it will retry after visibility timeout.
+        # After _MAX_RETRIES retries, the DLQ guard above will catch it.
         await credential.close()
         sys.exit(1)
 
@@ -108,9 +202,12 @@ async def run() -> None:
         await credential.close()
         return
 
-    logger.info("Starting ingestion for blob: '%s'", blob_name)
+    logger.info(
+        "Starting ingestion for blob: '%s' (attempt %d/%d)",
+        blob_name, message.dequeue_count, _MAX_RETRIES,
+    )
 
-    # --- Download blob to a temp file ---
+    # ── Download blob to a temp file ─────────────────────────────────────────
     suffix = Path(blob_name).suffix or ".pdf"
     tmp_path: Path | None = None
 
@@ -137,7 +234,7 @@ async def run() -> None:
         await credential.close()
         sys.exit(1)
 
-    # --- Run ingestion pipeline ---
+    # ── Run ingestion pipeline ────────────────────────────────────────────────
     try:
         async def openai_token_provider() -> str:
             token = await credential.get_token(
@@ -189,8 +286,12 @@ async def run() -> None:
         await queue_client.delete_message(message)
 
     except Exception as exc:
-        logger.error("Ingestion failed for '%s': %s", blob_name, exc)
-        # Do NOT delete message — leave it to retry after visibility timeout
+        logger.error(
+            "Ingestion failed for '%s' (attempt %d/%d): %s",
+            blob_name, message.dequeue_count, _MAX_RETRIES, exc,
+        )
+        # Do NOT delete message — leave it to retry after visibility timeout.
+        # The DLQ guard at the top of this function will catch it after _MAX_RETRIES.
         await credential.close()
         sys.exit(1)
 

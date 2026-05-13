@@ -95,6 +95,23 @@ class Settings(BaseSettings):
     # Override per-environment without a code change via RATE_LIMIT_CHAT / RATE_LIMIT_UPLOAD.
     rate_limit_chat: str = "20/minute"
     rate_limit_upload: str = "5/minute"
+    # TLS Redis connection URL for distributed rate-limit counters (use_redis_rate_limit=true).
+    # Format: rediss://:{access_key}@{hostname}.redis.cache.windows.net:6380
+    # Empty (default) → per-process MemoryStorage (counters not shared across replicas).
+    redis_url: str = ""
+
+    # ----- CORS -----
+    # Comma-separated list of allowed origins for browser cross-origin requests.
+    # In production the frontend is served from the same Container App URL (same origin),
+    # so CORS only matters for local development. Add the Container App URL here when
+    # calling the API from a separate domain (e.g. a staging frontend).
+    cors_allowed_origins: str = "http://localhost:5173"
+
+    # ----- Ingestion Reliability -----
+    # Maximum number of times a queue message is attempted before being moved to the
+    # dead-letter queue (ingestion-failed). Azure Storage Queue tracks dequeue_count
+    # automatically — the job runner checks it on every receive.
+    ingestion_max_retries: int = 3
 
     # ----- Feature Flags -----
     use_vectors: bool = True

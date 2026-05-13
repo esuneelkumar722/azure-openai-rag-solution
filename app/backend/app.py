@@ -11,6 +11,7 @@ from api.history import router as history_router
 from api.speech import router as speech_router
 from api.upload import router as upload_router
 from core.azure_clients import lifespan
+from core.config import settings
 from core.rate_limiter import limiter
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -40,9 +41,15 @@ def create_app() -> FastAPI:
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
 
+    # CORS origins read from CORS_ALLOWED_ORIGINS env var (comma-separated).
+    # In production the frontend is served from the same Container App URL (same origin),
+    # so CORS only applies when calling the API from a different domain.
+    # Local development: http://localhost:5173 (Vite dev server).
+    allowed_origins = [o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()]
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

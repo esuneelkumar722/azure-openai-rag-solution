@@ -13,6 +13,9 @@ dependencies = [
     "uvicorn[standard]>=0.30.0",
     "python-multipart>=0.0.9",
     "slowapi>=0.1.9",
+    # Redis storage backend for slowapi — needed when REDIS_URL is set (use_redis_rate_limit=true).
+    # limits is a transitive dep of slowapi; the [redis] extra installs the redis client.
+    "limits[redis]>=3.8.0",
 
     # Azure SDKs
     "azure-identity>=1.17.0",

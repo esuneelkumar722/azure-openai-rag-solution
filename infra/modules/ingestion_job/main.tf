@@ -8,6 +8,19 @@ resource "azurerm_storage_queue" "ingestion_events" {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Dead-Letter Queue — receives messages that have failed INGESTION_MAX_RETRIES
+# times (default 3). Azure Storage Queues have no built-in DLQ mechanism
+# (unlike Service Bus), so job_runner.py implements it by checking
+# message.dequeue_count and forwarding here before deleting from the main queue.
+#
+# Operations: review failed blobs, re-queue manually, or alert on queue depth.
+# ─────────────────────────────────────────────────────────────────────────────
+resource "azurerm_storage_queue" "ingestion_failed" {
+  name                 = "ingestion-failed"
+  storage_account_name = var.storage_account_name
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Event Grid subscription — fires on every new blob in the documents container.
 # Delivers to the storage queue so KEDA can trigger the job.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -111,6 +124,19 @@ resource "azurerm_container_app_job" "ingestion" {
       env {
         name  = "INGESTION_QUEUE_NAME"
         value = azurerm_storage_queue.ingestion_events.name
+      }
+
+      # Dead-letter queue — job_runner.py forwards messages here after max retries.
+      env {
+        name  = "INGESTION_FAILED_QUEUE_NAME"
+        value = azurerm_storage_queue.ingestion_failed.name
+      }
+
+      # Maximum receive attempts before a message is moved to the dead-letter queue.
+      # Matches the INGESTION_MAX_RETRIES setting in core/config.py (default 3).
+      env {
+        name  = "INGESTION_MAX_RETRIES"
+        value = tostring(var.ingestion_max_retries)
       }
 
       dynamic "env" {

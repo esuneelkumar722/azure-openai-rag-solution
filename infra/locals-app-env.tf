@@ -65,5 +65,14 @@ locals {
     USE_SEMANTIC_CACHE               = tostring(var.use_semantic_cache)
     CACHE_SIMILARITY_THRESHOLD       = tostring(var.cache_similarity_threshold)
     CACHE_TTL_SECONDS                = tostring(var.cache_ttl_seconds)
+
+    # Ingestion reliability
+    INGESTION_MAX_RETRIES = tostring(var.ingestion_max_retries)
+
+    # CORS — comma-separated list of allowed browser origins.
+    # Defaults to localhost:5173 (Vite dev server) which is safe in production
+    # since the frontend is served same-origin from the Container App URL.
+    # Set cors_extra_origins in terraform.tfvars to add additional domains.
+    CORS_ALLOWED_ORIGINS = var.cors_extra_origins != "" ? "http://localhost:5173,${var.cors_extra_origins}" : "http://localhost:5173"
   }
 }

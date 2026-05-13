@@ -24,6 +24,8 @@ locals {
     cosmos                = "cosmos-${var.project_name}-${var.environment}-${local.token}"
     managed_identity      = "id-${var.project_name}-${var.environment}"
     content_safety        = "csafe-${var.project_name}-${var.environment}-${local.token}"
+    # Redis names: alphanumeric + hyphens, max 63 chars, globally unique
+    redis                 = "redis-${var.project_name}-${var.environment}-${local.token}"
   }
 
   tags = {

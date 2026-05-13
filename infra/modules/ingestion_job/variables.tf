@@ -21,3 +21,9 @@ variable "app_env_vars" {
   description = "App environment variables (same set as the web app)."
 }
 variable "tags" { type = map(string) }
+
+variable "ingestion_max_retries" {
+  type        = number
+  default     = 3
+  description = "Maximum number of times a queue message is attempted before being moved to the dead-letter queue."
+}
