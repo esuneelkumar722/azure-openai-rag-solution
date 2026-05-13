@@ -376,14 +376,14 @@ Terraform updates the Container App environment variables automatically. The app
 **Verify it is working:**
 ```bash
 # Without token — should return 401
-curl http://localhost:8000/chat/stream \
+curl http://localhost:8000/v1/chat/stream \
   -X POST \
   -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"test"}]}'
 # Expected: {"detail":"Authorization header required"}
 
-# GET /config should still work (no auth required)
-curl http://localhost:8000/config
+# GET /v1/config should still work (no auth required)
+curl http://localhost:8000/v1/config
 # Expected: {"use_authentication": true, ...}
 ```
 

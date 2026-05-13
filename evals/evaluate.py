@@ -1,40 +1,23 @@
 """
 RAG Evaluation using Azure AI Evaluation SDK.
 
-Measures answer quality against ground truth Q&A pairs using three evaluators:
+Measures answer quality against ground truth Q&A pairs using two evaluators:
   - Groundedness: does the answer stick to what the retrieved sources say?
-
-# TODO — Safety Evaluation (implement after current features are complete):
-#
-# Extend this with adversarial/safety evaluation using:
-#   from azure.ai.evaluation.simulator import AdversarialSimulator, AdversarialScenario
-#   from azure.ai.evaluation import ContentSafetyEvaluator
-#
-# The AdversarialSimulator generates automatic jailbreak and harmful content
-# prompts. ContentSafetyEvaluator scores responses on Violence, SelfHarm,
-# Sexual, and Hate severity (VeryLow / Low / Medium / High).
-#
-# Add to evals/safety_evaluate.py (separate file so quality and safety
-# evaluations run independently):
-#   simulator = AdversarialSimulator(azure_ai_project=project_config)
-#   outputs = await simulator(
-#       scenario=AdversarialScenario.ADVERSARIAL_QA,
-#       target=call_rag_endpoint,
-#       max_simulation_results=50,
-#   )
-#   for output in outputs:
-#       score = ContentSafetyEvaluator()(
-#           query=output["query"], response=output["response"]
-#       )
   - Relevance:    does the answer actually address the question?
-  - Completeness: does the answer cover the key points in the expected answer?
 
 Usage:
     pip install "azure-ai-evaluation>=1.0.0"
     python evals/evaluate.py --endpoint http://localhost:8000
 
-The script calls the live /chat/stream endpoint, collects responses,
-then scores them with GPT-4o acting as the evaluator judge.
+CI usage (evaluation gate — fails pipeline when scores drop below thresholds):
+    python evals/evaluate.py \
+      --endpoint https://app-url.azurecontainerapps.io \
+      --groundedness-threshold 0.70 \
+      --relevance-threshold 0.70
+
+The script calls the live /v1/chat/stream endpoint, collects responses,
+then scores them with the configured Azure OpenAI model acting as the evaluator judge.
+Exit code 0 = all thresholds met. Exit code 1 = threshold not met or error.
 """
 
 import argparse
@@ -58,13 +41,13 @@ _RESULTS_FILE = Path(__file__).parent / "eval_results.jsonl"
 # ---------------------------------------------------------------------------
 
 async def _collect_answer(client: httpx.AsyncClient, endpoint: str, question: str) -> dict:
-    """Calls /chat/stream and accumulates the full answer + citations."""
+    """Calls /v1/chat/stream and accumulates the full answer + citations."""
     full_text = ""
     citations = []
 
     async with client.stream(
         "POST",
-        f"{endpoint}/chat/stream",
+        f"{endpoint}/v1/chat/stream",
         json={"messages": [{"role": "user", "content": question}]},
         timeout=60,
     ) as response:
@@ -111,9 +94,9 @@ def run_evaluation(data: list[dict], azure_openai_endpoint: str) -> dict:
     try:
         from azure.ai.evaluation import (
             AzureOpenAIModelConfiguration,
-            evaluate,
             GroundednessEvaluator,
             RelevanceEvaluator,
+            evaluate,
         )
     except ImportError:
         logger.error(
@@ -129,7 +112,6 @@ def run_evaluation(data: list[dict], azure_openai_endpoint: str) -> dict:
     groundedness = GroundednessEvaluator(model_config)
     relevance = RelevanceEvaluator(model_config)
 
-    # azure-ai-evaluation expects a dataset as a list of dicts with specific keys
     dataset = [
         {
             "query": item["question"],
@@ -149,10 +131,59 @@ def run_evaluation(data: list[dict], azure_openai_endpoint: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Threshold check
+# ---------------------------------------------------------------------------
+
+def check_thresholds(
+    metrics: dict,
+    groundedness_threshold: float,
+    relevance_threshold: float,
+) -> bool:
+    """
+    Returns True if all enabled thresholds are met.
+    Logs a clear PASS/FAIL line per metric so CI output is easy to read.
+    """
+    passed = True
+
+    groundedness = metrics.get("groundedness.groundedness", 0.0)
+    relevance = metrics.get("relevance.relevance", 0.0)
+
+    groundedness_ok = groundedness >= groundedness_threshold
+    relevance_ok = relevance >= relevance_threshold
+
+    status_g = "PASS" if groundedness_ok else "FAIL"
+    status_r = "PASS" if relevance_ok else "FAIL"
+
+    logger.info("[%s] Groundedness: %.2f (threshold %.2f)", status_g, groundedness, groundedness_threshold)
+    logger.info("[%s] Relevance:    %.2f (threshold %.2f)", status_r, relevance, relevance_threshold)
+
+    if not groundedness_ok:
+        logger.error(
+            "Groundedness %.2f is below threshold %.2f — answers are not grounded in sources.",
+            groundedness, groundedness_threshold,
+        )
+        passed = False
+
+    if not relevance_ok:
+        logger.error(
+            "Relevance %.2f is below threshold %.2f — answers do not address the questions.",
+            relevance, relevance_threshold,
+        )
+        passed = False
+
+    return passed
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 def load_ground_truth() -> list[dict]:
+    if not _GROUND_TRUTH_FILE.exists():
+        logger.warning(
+            "Ground truth file not found: %s — skipping evaluation.", _GROUND_TRUTH_FILE
+        )
+        return []
     items = []
     with open(_GROUND_TRUTH_FILE) as f:
         for line in f:
@@ -174,6 +205,18 @@ def main():
         default="",
         help="Azure OpenAI endpoint for the evaluator judge model. Defaults to AZURE_OPENAI_ENDPOINT env var.",
     )
+    parser.add_argument(
+        "--groundedness-threshold",
+        type=float,
+        default=0.70,
+        help="Minimum acceptable groundedness score (0–1). Exit 1 in CI if below this.",
+    )
+    parser.add_argument(
+        "--relevance-threshold",
+        type=float,
+        default=0.70,
+        help="Minimum acceptable relevance score (0–1). Exit 1 in CI if below this.",
+    )
     args = parser.parse_args()
 
     if not args.azure_openai_endpoint:
@@ -184,12 +227,19 @@ def main():
         sys.exit(1)
 
     ground_truth = load_ground_truth()
-    logger.info("Loaded %d ground truth Q&A pairs.", len(ground_truth))
+    if not ground_truth:
+        logger.warning("No ground truth data — evaluation skipped. Exit 0.")
+        sys.exit(0)
 
+    logger.info("Loaded %d ground truth Q&A pairs.", len(ground_truth))
     logger.info("Collecting answers from %s ...", args.endpoint)
     answers = asyncio.run(collect_all_answers(args.endpoint, ground_truth))
-    logger.info("Collected %d answers.", len(answers))
 
+    if not answers:
+        logger.error("No answers collected — all requests failed.")
+        sys.exit(1)
+
+    logger.info("Collected %d answers.", len(answers))
     logger.info("Running evaluation with Azure AI Evaluation SDK ...")
     results = run_evaluation(answers, args.azure_openai_endpoint)
 
@@ -198,6 +248,18 @@ def main():
     for metric, value in metrics.items():
         print(f"  {metric}: {value:.2f}" if isinstance(value, float) else f"  {metric}: {value}")
     print(f"\nDetailed results saved to: {_RESULTS_FILE}")
+
+    all_passed = check_thresholds(
+        metrics,
+        groundedness_threshold=args.groundedness_threshold,
+        relevance_threshold=args.relevance_threshold,
+    )
+
+    if not all_passed:
+        print("\n❌ Evaluation gate FAILED — scores below threshold. Check the results above.")
+        sys.exit(1)
+
+    print("\n✅ Evaluation gate PASSED — all scores meet thresholds.")
 
 
 if __name__ == "__main__":

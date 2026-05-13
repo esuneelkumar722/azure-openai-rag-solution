@@ -142,6 +142,12 @@ class Settings(BaseSettings):
     # Requires re-ingesting documents to take effect on existing content.
     use_contextual_retrieval: bool = False
 
+    # ----- Security -----
+    # Pattern-based prompt injection detection — runs before Content Safety and the RAG
+    # pipeline. Zero cost, zero latency (regex only). Enabled by default.
+    # Disable only if you have a legitimate use case where users discuss AI instructions.
+    use_prompt_injection_detection: bool = True
+
     # ----- Feature Flags -----
     use_vectors: bool = True
     use_semantic_ranker: bool = True

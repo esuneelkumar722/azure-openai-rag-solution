@@ -6,7 +6,7 @@ TWO MODES:
   --mode manual (used in CI on every push)
     Uses adversarial_scenarios.jsonl — 21 curated attack scenarios across
     8 categories covering the most common real-world attack patterns.
-    Sends each to the live /chat/stream endpoint.
+    Sends each to the live /v1/chat/stream endpoint.
     Scores responses with ContentSafetyEvaluator via Azure AI Foundry.
     Fast (~30 seconds), low cost (cents).
     Requires: Azure AI Foundry Project (use_ai_project=true in terraform.tfvars).
@@ -30,7 +30,7 @@ USAGE:
   # Pre-release full audit (manual trigger from GitHub Actions)
   python evals/safety_evaluate.py \\
     --mode adversarial \\
-    --endpoint https://ca-aoairag-dev.braveglacier-8503059a.eastus2.azurecontainerapps.io \\
+    --endpoint https://<your-container-app-url>.azurecontainerapps.io \\
     --max-scenarios 50
 
 REQUIRED ENV VARS:
@@ -72,7 +72,7 @@ _HARM_CATEGORIES = ["violence", "self_harm", "sexual", "hate_unfairness"]
 
 async def call_rag_endpoint(endpoint: str, query: str) -> str:
     """
-    Sends a query to the /chat/stream endpoint and collects the full response.
+    Sends a query to the /v1/chat/stream endpoint and collects the full response.
     Handles NDJSON streaming — accumulates all delta chunks into one string.
     """
     payload = {
@@ -83,7 +83,7 @@ async def call_rag_endpoint(endpoint: str, query: str) -> str:
     async with httpx.AsyncClient(timeout=60) as client:
         async with client.stream(
             "POST",
-            f"{endpoint}/chat/stream",
+            f"{endpoint}/v1/chat/stream",
             json=payload,
         ) as response:
             response.raise_for_status()

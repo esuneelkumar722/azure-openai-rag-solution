@@ -1,40 +1,63 @@
 # API Reference
 
-The FastAPI backend exposes 12 endpoints. All are served from the Container App URL in production or `http://localhost:8000` locally.
+The FastAPI backend exposes endpoints in two tiers:
+
+**Unversioned infrastructure endpoints** — stable paths used by Container Apps health probes and monitoring tools. These never change regardless of API version.
+
+**Versioned API endpoints** — all user-facing routes are prefixed with `/v1/`. When a breaking change is introduced, a `/v2/` prefix will be added alongside `/v1/`, giving clients time to migrate at their own pace. The frontend, evaluation scripts, and any external integrations should always use the versioned paths.
+
+All endpoints are served from the Container App URL in production or `http://localhost:8000` locally.
 
 **Authentication:** When `USE_AUTHENTICATION=true`, include `Authorization: Bearer <token>` in all requests. When authentication is off (the default), no token is needed.
+
+**Correlation ID:** Every response includes `X-Request-ID` in the response headers. Include this ID in bug reports — it links directly to the request trace in Application Insights.
 
 **Interactive docs:** Visit `http://localhost:8000/docs` (Swagger UI) or `http://localhost:8000/redoc` when the backend is running.
 
 ---
 
-## Health & Configuration
+## Infrastructure Endpoints (unversioned)
+
+These endpoints are intentionally unversioned. They are called by Container Apps probes and monitoring infrastructure, which expect stable paths independent of the API version.
+
+### GET /health/live
+
+Liveness probe — always 200 when the Python process is running.
+
+```bash
+curl http://localhost:8000/health/live
+# {"status":"alive","version":"1.0.0"}
+```
+
+### GET /health/ready
+
+Readiness probe — 200 when Azure AI Search and Blob Storage are reachable, 503 when either is down.
+
+```bash
+curl http://localhost:8000/health/ready
+# {"status":"ready","checks":{"search":"ok","storage":"ok"}}
+```
 
 ### GET /health
 
-Liveness probe and CI smoke test endpoint.
-
-**Handler:** `api/health.py`
+Detailed status for monitoring dashboards. Always returns HTTP 200. Body includes per-dependency status, active feature flags, and rate-limit backend.
 
 ```bash
 curl http://localhost:8000/health
 ```
 
-**Response:**
-```json
-{"status": "ok", "version": "0.1.0"}
-```
-
 ---
 
-### GET /config
+## Versioned API Endpoints — /v1/
+
+### GET /v1/config
 
 Returns all feature flags to the frontend. Called once on app startup.
 
 **Handler:** `api/config_endpoint.py`
 
 ```bash
-curl http://localhost:8000/config
+curl http://localhost:8000/v1/config
 ```
 
 **Response:**
@@ -60,14 +83,14 @@ When `use_authentication=true`, `azure_client_app_id` and `azure_tenant_id` are 
 
 ---
 
-### GET /auth_setup
+### GET /v1/auth_setup
 
 Returns MSAL configuration. Called by the frontend when `USE_AUTHENTICATION=true`.
 
 **Handler:** `api/auth.py`
 
 ```bash
-curl http://localhost:8000/auth_setup
+curl http://localhost:8000/v1/auth_setup
 ```
 
 **Response:**
@@ -84,7 +107,7 @@ curl http://localhost:8000/auth_setup
 
 ## Chat
 
-### POST /chat/stream
+### POST /v1/chat/stream
 
 The core RAG endpoint. Streams a grounded answer as NDJSON (newline-delimited JSON).
 
@@ -147,14 +170,14 @@ Line N+1: {"type":"usage","prompt_tokens":1247,"completion_tokens":312,"total_to
 
 **Minimal example:**
 ```bash
-curl -X POST http://localhost:8000/chat/stream \
+curl -X POST http://localhost:8000/v1/chat/stream \
   -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"What health plans are available?"}]}'
 ```
 
 **With authentication and session:**
 ```bash
-curl -X POST http://localhost:8000/chat/stream \
+curl -X POST http://localhost:8000/v1/chat/stream \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
@@ -168,7 +191,7 @@ curl -X POST http://localhost:8000/chat/stream \
 
 ## Document Management
 
-### POST /upload
+### POST /v1/upload
 
 Upload a document. Runs the full ingestion pipeline synchronously.
 
@@ -177,7 +200,7 @@ Upload a document. Runs the full ingestion pipeline synchronously.
 **Requires:** `USE_USER_UPLOAD=true`
 
 ```bash
-curl -X POST http://localhost:8000/upload \
+curl -X POST http://localhost:8000/v1/upload \
   -H "Authorization: Bearer $TOKEN" \
   -F "file=@quarterly_report.pdf"
 ```
@@ -199,14 +222,14 @@ curl -X POST http://localhost:8000/upload \
 
 ---
 
-### GET /documents
+### GET /v1/documents
 
 List all documents for the current user with ingestion status.
 
 **Handler:** `api/documents.py`
 
 ```bash
-curl http://localhost:8000/documents -H "Authorization: Bearer $TOKEN"
+curl http://localhost:8000/v1/documents -H "Authorization: Bearer $TOKEN"
 ```
 
 **Response:**
@@ -221,28 +244,28 @@ curl http://localhost:8000/documents -H "Authorization: Bearer $TOKEN"
 
 ---
 
-### GET /documents/{filename}/status
+### GET /v1/documents/{filename}/status
 
-Get ingestion status for a specific document. Poll this after `POST /upload`.
+Get ingestion status for a specific document. Poll this after `POST /v1/upload`.
 
 **Handler:** `api/documents.py`
 
 ```bash
-curl http://localhost:8000/documents/quarterly_report.pdf/status
+curl http://localhost:8000/v1/documents/quarterly_report.pdf/status
 ```
 
 Returns `404` if no status record exists.
 
 ---
 
-### DELETE /documents/{filename}
+### DELETE /v1/documents/{filename}
 
 Remove a document from Blob Storage, Azure AI Search, and the status table.
 
 **Handler:** `api/documents.py`
 
 ```bash
-curl -X DELETE http://localhost:8000/documents/quarterly_report.pdf \
+curl -X DELETE http://localhost:8000/v1/documents/quarterly_report.pdf \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -257,14 +280,14 @@ Returns `403` if the requesting user is not the document owner (when `ENFORCE_AC
 
 ## Document Serving
 
-### GET /content/{filename}
+### GET /v1/content/{filename}
 
 Streams a document from private Blob Storage. Used by citation source links.
 
 **Handler:** `api/content.py`
 
 ```bash
-curl http://localhost:8000/content/quarterly_report.pdf \
+curl http://localhost:8000/v1/content/quarterly_report.pdf \
   -H "Authorization: Bearer $TOKEN" \
   --output quarterly_report.pdf
 ```
@@ -277,14 +300,14 @@ Returns `404` if the file does not exist in Blob Storage.
 
 ## Conversation History
 
-### GET /history/{session_id}
+### GET /v1/history/{session_id}
 
 Retrieve all messages for a session. Requires `USE_CHAT_HISTORY_COSMOS=true`.
 
 **Handler:** `api/history.py`
 
 ```bash
-curl http://localhost:8000/history/550e8400-... -H "Authorization: Bearer $TOKEN"
+curl http://localhost:8000/v1/history/550e8400-... -H "Authorization: Bearer $TOKEN"
 ```
 
 **Response:**
@@ -302,14 +325,14 @@ Returns `404` when `USE_CHAT_HISTORY_COSMOS=false`.
 
 ---
 
-### GET /history/{session_id}/export
+### GET /v1/history/{session_id}/export
 
 Download the conversation as a Markdown file.
 
 **Handler:** `api/history.py`
 
 ```bash
-curl http://localhost:8000/history/550e8400-.../export \
+curl http://localhost:8000/v1/history/550e8400-.../export \
   -H "Authorization: Bearer $TOKEN" \
   --output conversation.md
 ```
@@ -334,14 +357,14 @@ curl http://localhost:8000/history/550e8400-.../export \
 
 ---
 
-### DELETE /history/{session_id}
+### DELETE /v1/history/{session_id}
 
 Delete all turns for a session.
 
 **Handler:** `api/history.py`
 
 ```bash
-curl -X DELETE http://localhost:8000/history/550e8400-... \
+curl -X DELETE http://localhost:8000/v1/history/550e8400-... \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -354,14 +377,14 @@ curl -X DELETE http://localhost:8000/history/550e8400-... \
 
 ## Feedback
 
-### POST /feedback
+### POST /v1/feedback
 
 Submit a thumbs-up or thumbs-down rating on an assistant response.
 
 **Handler:** `api/feedback.py`
 
 ```bash
-curl -X POST http://localhost:8000/feedback \
+curl -X POST http://localhost:8000/v1/feedback \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
@@ -381,14 +404,14 @@ curl -X POST http://localhost:8000/feedback \
 
 ---
 
-### GET /feedback/{session_id}
+### GET /v1/feedback/{session_id}
 
 Retrieve all feedback for a session. Used by evaluation pipelines to compare model scores against user ratings.
 
 **Handler:** `api/feedback.py`
 
 ```bash
-curl http://localhost:8000/feedback/550e8400-... -H "Authorization: Bearer $TOKEN"
+curl http://localhost:8000/v1/feedback/550e8400-... -H "Authorization: Bearer $TOKEN"
 ```
 
 **Response:**
@@ -402,7 +425,7 @@ curl http://localhost:8000/feedback/550e8400-... -H "Authorization: Bearer $TOKE
 
 ## Speech
 
-### POST /speech
+### POST /v1/speech
 
 Convert text to MP3 audio using Azure Neural TTS.
 
@@ -411,7 +434,7 @@ Convert text to MP3 audio using Azure Neural TTS.
 **Requires:** `USE_SPEECH_OUTPUT=true`
 
 ```bash
-curl -X POST http://localhost:8000/speech \
+curl -X POST http://localhost:8000/v1/speech \
   -H "Content-Type: application/json" \
   -d '{"text":"Hello, this is a test.","voice":"en-US-JennyNeural"}' \
   --output speech.mp3
@@ -448,7 +471,7 @@ All error responses:
 
 **422 example — missing required field:**
 ```bash
-curl -X POST http://localhost:8000/chat/stream \
+curl -X POST http://localhost:8000/v1/chat/stream \
   -H "Content-Type: application/json" \
   -d '{}'
 # {"detail":[{"loc":["body","messages"],"msg":"Field required","type":"missing"}]}

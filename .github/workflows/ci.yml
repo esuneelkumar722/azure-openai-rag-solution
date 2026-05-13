@@ -243,14 +243,20 @@ jobs:
           # Feature flags — set these as Variables in the GitHub Environment (Settings → Environments → dev).
           # vars.* resolves to empty string when not set; the || 'false' fallback ensures Terraform always
           # receives a valid bool string. Flags not in the GitHub Environment default to false.
-          TF_VAR_use_ai_project:          ${{ vars.TF_USE_AI_PROJECT          || 'false' }}
-          TF_VAR_use_user_upload:         ${{ vars.TF_USE_USER_UPLOAD         || 'false' }}
-          TF_VAR_use_speech_input:        ${{ vars.TF_USE_SPEECH_INPUT        || 'false' }}
-          TF_VAR_use_speech_output:       ${{ vars.TF_USE_SPEECH_OUTPUT       || 'false' }}
-          TF_VAR_use_language_picker:     ${{ vars.TF_USE_LANGUAGE_PICKER     || 'false' }}
-          TF_VAR_use_content_safety:      ${{ vars.TF_USE_CONTENT_SAFETY      || 'false' }}
-          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS || 'false' }}
-          TF_VAR_use_semantic_cache:      ${{ vars.TF_USE_SEMANTIC_CACHE      || 'false' }}
+          TF_VAR_use_ai_project:                    ${{ vars.TF_USE_AI_PROJECT                    || 'false' }}
+          TF_VAR_use_user_upload:                   ${{ vars.TF_USE_USER_UPLOAD                   || 'false' }}
+          TF_VAR_use_speech_input:                  ${{ vars.TF_USE_SPEECH_INPUT                  || 'false' }}
+          TF_VAR_use_speech_output:                 ${{ vars.TF_USE_SPEECH_OUTPUT                 || 'false' }}
+          TF_VAR_use_language_picker:               ${{ vars.TF_USE_LANGUAGE_PICKER               || 'false' }}
+          TF_VAR_use_content_safety:                ${{ vars.TF_USE_CONTENT_SAFETY                || 'false' }}
+          TF_VAR_use_chat_history_cosmos:           ${{ vars.TF_USE_CHAT_HISTORY_COSMOS           || 'false' }}
+          TF_VAR_use_semantic_cache:                ${{ vars.TF_USE_SEMANTIC_CACHE                || 'false' }}
+          TF_VAR_use_redis_rate_limit:              ${{ vars.TF_USE_REDIS_RATE_LIMIT              || 'false' }}
+          TF_VAR_use_hyde:                          ${{ vars.TF_USE_HYDE                          || 'false' }}
+          TF_VAR_use_crag:                          ${{ vars.TF_USE_CRAG                          || 'false' }}
+          TF_VAR_use_parent_child_chunking:         ${{ vars.TF_USE_PARENT_CHILD_CHUNKING         || 'false' }}
+          TF_VAR_use_contextual_retrieval:          ${{ vars.TF_USE_CONTEXTUAL_RETRIEVAL          || 'false' }}
+          TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
         run: terraform apply -refresh-only -auto-approve || true
 
       - name: Terraform apply
@@ -262,14 +268,20 @@ jobs:
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
-          TF_VAR_use_ai_project:          ${{ vars.TF_USE_AI_PROJECT          || 'false' }}
-          TF_VAR_use_user_upload:         ${{ vars.TF_USE_USER_UPLOAD         || 'false' }}
-          TF_VAR_use_speech_input:        ${{ vars.TF_USE_SPEECH_INPUT        || 'false' }}
-          TF_VAR_use_speech_output:       ${{ vars.TF_USE_SPEECH_OUTPUT       || 'false' }}
-          TF_VAR_use_language_picker:     ${{ vars.TF_USE_LANGUAGE_PICKER     || 'false' }}
-          TF_VAR_use_content_safety:      ${{ vars.TF_USE_CONTENT_SAFETY      || 'false' }}
-          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS || 'false' }}
-          TF_VAR_use_semantic_cache:      ${{ vars.TF_USE_SEMANTIC_CACHE      || 'false' }}
+          TF_VAR_use_ai_project:                    ${{ vars.TF_USE_AI_PROJECT                    || 'false' }}
+          TF_VAR_use_user_upload:                   ${{ vars.TF_USE_USER_UPLOAD                   || 'false' }}
+          TF_VAR_use_speech_input:                  ${{ vars.TF_USE_SPEECH_INPUT                  || 'false' }}
+          TF_VAR_use_speech_output:                 ${{ vars.TF_USE_SPEECH_OUTPUT                 || 'false' }}
+          TF_VAR_use_language_picker:               ${{ vars.TF_USE_LANGUAGE_PICKER               || 'false' }}
+          TF_VAR_use_content_safety:                ${{ vars.TF_USE_CONTENT_SAFETY                || 'false' }}
+          TF_VAR_use_chat_history_cosmos:           ${{ vars.TF_USE_CHAT_HISTORY_COSMOS           || 'false' }}
+          TF_VAR_use_semantic_cache:                ${{ vars.TF_USE_SEMANTIC_CACHE                || 'false' }}
+          TF_VAR_use_redis_rate_limit:              ${{ vars.TF_USE_REDIS_RATE_LIMIT              || 'false' }}
+          TF_VAR_use_hyde:                          ${{ vars.TF_USE_HYDE                          || 'false' }}
+          TF_VAR_use_crag:                          ${{ vars.TF_USE_CRAG                          || 'false' }}
+          TF_VAR_use_parent_child_chunking:         ${{ vars.TF_USE_PARENT_CHILD_CHUNKING         || 'false' }}
+          TF_VAR_use_contextual_retrieval:          ${{ vars.TF_USE_CONTEXTUAL_RETRIEVAL          || 'false' }}
+          TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
         run: terraform apply -auto-approve
 
       - name: Terraform destroy
@@ -281,14 +293,20 @@ jobs:
           ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           TF_VAR_environment: ${{ github.event.inputs.environment }}
-          TF_VAR_use_ai_project:          ${{ vars.TF_USE_AI_PROJECT          || 'false' }}
-          TF_VAR_use_user_upload:         ${{ vars.TF_USE_USER_UPLOAD         || 'false' }}
-          TF_VAR_use_speech_input:        ${{ vars.TF_USE_SPEECH_INPUT        || 'false' }}
-          TF_VAR_use_speech_output:       ${{ vars.TF_USE_SPEECH_OUTPUT       || 'false' }}
-          TF_VAR_use_language_picker:     ${{ vars.TF_USE_LANGUAGE_PICKER     || 'false' }}
-          TF_VAR_use_content_safety:      ${{ vars.TF_USE_CONTENT_SAFETY      || 'false' }}
-          TF_VAR_use_chat_history_cosmos: ${{ vars.TF_USE_CHAT_HISTORY_COSMOS || 'false' }}
-          TF_VAR_use_semantic_cache:      ${{ vars.TF_USE_SEMANTIC_CACHE      || 'false' }}
+          TF_VAR_use_ai_project:                    ${{ vars.TF_USE_AI_PROJECT                    || 'false' }}
+          TF_VAR_use_user_upload:                   ${{ vars.TF_USE_USER_UPLOAD                   || 'false' }}
+          TF_VAR_use_speech_input:                  ${{ vars.TF_USE_SPEECH_INPUT                  || 'false' }}
+          TF_VAR_use_speech_output:                 ${{ vars.TF_USE_SPEECH_OUTPUT                 || 'false' }}
+          TF_VAR_use_language_picker:               ${{ vars.TF_USE_LANGUAGE_PICKER               || 'false' }}
+          TF_VAR_use_content_safety:                ${{ vars.TF_USE_CONTENT_SAFETY                || 'false' }}
+          TF_VAR_use_chat_history_cosmos:           ${{ vars.TF_USE_CHAT_HISTORY_COSMOS           || 'false' }}
+          TF_VAR_use_semantic_cache:                ${{ vars.TF_USE_SEMANTIC_CACHE                || 'false' }}
+          TF_VAR_use_redis_rate_limit:              ${{ vars.TF_USE_REDIS_RATE_LIMIT              || 'false' }}
+          TF_VAR_use_hyde:                          ${{ vars.TF_USE_HYDE                          || 'false' }}
+          TF_VAR_use_crag:                          ${{ vars.TF_USE_CRAG                          || 'false' }}
+          TF_VAR_use_parent_child_chunking:         ${{ vars.TF_USE_PARENT_CHILD_CHUNKING         || 'false' }}
+          TF_VAR_use_contextual_retrieval:          ${{ vars.TF_USE_CONTEXTUAL_RETRIEVAL          || 'false' }}
+          TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
         run: terraform destroy -auto-approve
 
       - name: Capture terraform outputs
@@ -452,4 +470,57 @@ jobs:
         with:
           name: safety-gate-report-${{ github.run_id }}
           path: evals/reports/safety_ci_latest.json
+          retention-days: 30
+
+  # ── Job 7: Answer quality evaluation gate ─────────────────────────────────
+  # Runs the RAG evaluation suite against the live deployed app.
+  # Fails the pipeline when groundedness or relevance scores drop below threshold.
+  # This catches regressions (e.g. broken system prompt, chunk overlap changes)
+  # that unit tests cannot detect — they verify code correctness, not answer quality.
+  #
+  # Skip gracefully when evals/ground_truth.jsonl is empty or missing (evaluate.py
+  # exits 0 with a warning in that case — no ground truth = no gate to enforce).
+  eval-gate:
+    name: Evaluation gate — answer quality
+    runs-on: ubuntu-latest
+    needs: [terraform, deploy]
+    if: github.event.inputs.action == 'apply'
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install evaluation dependencies
+        run: pip install "azure-ai-evaluation>=1.0.0" azure-identity httpx python-dotenv
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run evaluation gate
+        env:
+          AZURE_OPENAI_ENDPOINT: ${{ needs.terraform.outputs.openai_endpoint }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          python evals/evaluate.py \
+            --endpoint "${{ needs.terraform.outputs.app_url }}" \
+            --groundedness-threshold 0.70 \
+            --relevance-threshold 0.70
+
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-gate-report-${{ github.run_id }}
+          path: evals/eval_results.jsonl
           retention-days: 30

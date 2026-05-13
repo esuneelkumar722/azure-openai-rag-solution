@@ -66,6 +66,9 @@ locals {
     CACHE_SIMILARITY_THRESHOLD       = tostring(var.cache_similarity_threshold)
     CACHE_TTL_SECONDS                = tostring(var.cache_ttl_seconds)
 
+    # Security
+    USE_PROMPT_INJECTION_DETECTION = tostring(var.use_prompt_injection_detection)
+
     # Advanced RAG feature flags
     USE_PARENT_CHILD_CHUNKING = tostring(var.use_parent_child_chunking)
     USE_HYDE                  = tostring(var.use_hyde)

@@ -165,6 +165,16 @@ variable "use_contextual_retrieval" {
   EOT
 }
 
+variable "use_prompt_injection_detection" {
+  type        = bool
+  default     = true
+  description = <<-EOT
+    Pattern-based prompt injection detection — blocks known instruction-override
+    syntax before any Azure service is called. Zero cost (regex only), zero latency.
+    Enabled by default. Disable only when users legitimately discuss AI instruction syntax.
+  EOT
+}
+
 variable "cors_extra_origins" {
   type        = string
   default     = ""

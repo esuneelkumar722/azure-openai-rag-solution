@@ -92,6 +92,28 @@ _metric_cost_usd = _meter.create_histogram(
     description="Estimated USD cost per chat request (gpt-5.1 prompt + completion tokens)",
 )
 
+# Quality + reliability metrics (previously missing — needed for production dashboards)
+_metric_cache_hit = _meter.create_counter(
+    "rag.cache_hit",
+    unit="requests",
+    description="Requests served from the semantic cache (no GPT call made)",
+)
+_metric_crag_blocked = _meter.create_counter(
+    "rag.crag_blocked",
+    unit="requests",
+    description="Requests blocked by the CRAG relevance gate (score below threshold)",
+)
+_metric_request_failed = _meter.create_counter(
+    "rag.request_failed",
+    unit="requests",
+    description="Requests that resulted in an error response, by error type",
+)
+_metric_hyde_latency_ms = _meter.create_histogram(
+    "rag.hyde_latency_ms",
+    unit="ms",
+    description="HyDE hypothetical generation latency — shows added overhead vs. direct embedding",
+)
+
 # ── Azure OpenAI pricing ────────────────────────────────────────────────────────
 # gpt-5.1 (2025-11-13): $3.75 / 1M prompt tokens, $15.00 / 1M completion tokens
 # GPT-4o (retired March 31 2026): $2.50 / 1M prompt, $10.00 / 1M completion
@@ -220,6 +242,7 @@ class RAGApproach:
                 query_embedding = await self._retriever.embed_query(user_message)
                 cached = await self._semantic_cache.lookup(query_embedding)  # type: ignore[union-attr]
                 if cached:
+                    _metric_cache_hit.add(1)  # cache served this request — no GPT call
                     cached_citations = [Citation(**c) for c in json.loads(cached.citations_json)]
                     yield DeltaStreamChunk(content=cached.response_text).model_dump_json() + "\n"
                     yield CitationsStreamChunk(citations=cached_citations).model_dump_json() + "\n"
@@ -254,8 +277,11 @@ class RAGApproach:
             # in the generation prompt or the user-facing response.
             hyde_embedding: list[float] | None = None
             if self._settings.use_hyde:
+                import time as _time
+                _hyde_start = _time.monotonic()
                 hyde_text = await self._hyde.generate(query)
                 hyde_embedding = await self._retriever.embed_query(hyde_text)
+                _metric_hyde_latency_ms.record((_time.monotonic() - _hyde_start) * 1000)
                 thoughts.append(ThoughtStep(
                     title="HyDE hypothetical passage",
                     description=f"{hyde_text}\n\n(Used only for vector search — discarded before generation)",
@@ -301,6 +327,7 @@ class RAGApproach:
                 yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
 
                 if not is_relevant:
+                    _metric_crag_blocked.add(1)  # track how often the gate fires
                     no_info_msg = (
                         "I wasn't able to find relevant information about this topic "
                         "in the available documents. The materials I have access to "
@@ -484,4 +511,7 @@ class RAGApproach:
                 logger.debug("Saved turn to Cosmos DB session %s", self._session_id)
 
         except Exception as exc:
+            # Count failures by type so operators can alert on specific error spikes
+            # (e.g. rate limits, token overflow, Azure service errors).
+            _metric_request_failed.add(1, {"error_type": type(exc).__name__})
             yield ErrorStreamChunk(message=str(exc)).model_dump_json() + "\n"

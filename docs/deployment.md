@@ -645,6 +645,7 @@ This means each environment independently controls which features are on. A flag
 | `TF_USE_CRAG` | `true` | Relevance gate — blocks generation on off-topic queries |
 | `TF_USE_PARENT_CHILD_CHUNKING` | `true` | Hierarchical chunking (requires document re-ingestion) |
 | `TF_USE_CONTEXTUAL_RETRIEVAL` | `true` | LLM-enriched chunk embeddings (requires document re-ingestion) |
+| `TF_USE_PROMPT_INJECTION_DETECTION` | `true` (default) | Pattern-based prompt injection guard — enabled by default, no extra infrastructure |
 
 Flags not in this table (`use_authentication`, `use_multimodal`, `use_integrated_vectorization`, etc.) require additional setup before enabling — see their descriptions in `infra/variables-feature-flags.tf`.
 

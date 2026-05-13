@@ -34,18 +34,45 @@ Add more questions as you index more documents. Better coverage leads to more re
 ### Running Quality Evaluation
 
 ```bash
-pip install "azure-ai-evaluation>=1.9.0"
+pip install "azure-ai-evaluation>=1.0.0"
 
-# With local backend running (python app/backend/main.py)
+# Local backend (python app/backend/main.py)
 python evals/evaluate.py \
   --endpoint http://localhost:8000 \
   --azure-openai-endpoint $AZURE_OPENAI_ENDPOINT
 
-# Against deployed app
+# Against deployed app with CI thresholds
 python evals/evaluate.py \
   --endpoint https://ca-aoairag-dev....azurecontainerapps.io \
-  --azure-openai-endpoint $AZURE_OPENAI_ENDPOINT
+  --azure-openai-endpoint $AZURE_OPENAI_ENDPOINT \
+  --groundedness-threshold 0.70 \
+  --relevance-threshold 0.70
 ```
+
+`evaluate.py` exits with code 0 when all thresholds are met and code 1 when any score falls below its threshold. This exit code is what the CI evaluation gate uses to pass or fail the pipeline.
+
+### CI Evaluation Gate
+
+The evaluation is wired into the GitHub Actions pipeline as a post-deploy job. After every successful deployment, the `eval-gate` job:
+
+1. Calls `POST /v1/chat/stream` for every Q&A pair in `evals/ground_truth.jsonl`
+2. Scores the collected answers with `GroundednessEvaluator` and `RelevanceEvaluator`
+3. Compares scores against the configured thresholds (default 0.70)
+4. Fails the pipeline if any score is below threshold — this blocks the deployment from being considered successful
+5. Uploads the full results as a workflow artifact (`eval-gate-report-{run_id}`) for review
+
+**Why this matters:** A code change to `rag/prompts/system.jinja2`, `ingestion/chunker.py`, or the CRAG threshold could silently degrade answer quality. Unit tests verify code correctness but cannot verify that the LLM is actually grounded. The evaluation gate catches quality regressions automatically.
+
+**When there is no ground truth file:** If `evals/ground_truth.jsonl` is empty or missing, `evaluate.py` exits 0 with a warning — the gate is skipped gracefully. Add Q&A pairs to the file as you index more documents.
+
+**Adding ground truth Q&A pairs:**
+
+```jsonl
+{"question": "What health plans are offered?", "answer": "Northwind Health Plus and Northwind Standard."}
+{"question": "Does the PTO policy cover sick days?", "answer": "Yes, PTO includes sick and vacation days."}
+```
+
+Questions should come from your actual indexed documents. Answers should be exact quotes or faithful summaries of what the documents say. The more pairs you have, the more reliable the quality signal.
 
 ### What is Measured
 

@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from api.auth import router as auth_router
@@ -12,6 +13,7 @@ from api.speech import router as speech_router
 from api.upload import router as upload_router
 from core.azure_clients import lifespan
 from core.config import settings
+from core.correlation import CorrelationIDMiddleware, RequestIDFilter
 from core.rate_limiter import limiter
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,6 +22,8 @@ from fastapi.staticfiles import StaticFiles
 from slowapi.errors import RateLimitExceeded
 
 _STATIC_DIR = Path(__file__).parent / "static"
+
+logger = logging.getLogger(__name__)
 
 
 async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
@@ -34,9 +38,15 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Azure OpenAI RAG Solution",
         description="Enterprise RAG platform on Azure",
-        version="0.1.0",
+        version="1.0.0",
         lifespan=lifespan,
+        # Keep the OpenAPI schema at the standard path — versioning is on the routes, not the docs
+        docs_url="/docs",
+        openapi_url="/openapi.json",
     )
+
+    # Inject X-Request-ID into every request and propagate it through logs + OTel spans
+    app.add_middleware(CorrelationIDMiddleware)
 
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
@@ -44,7 +54,6 @@ def create_app() -> FastAPI:
     # CORS origins read from CORS_ALLOWED_ORIGINS env var (comma-separated).
     # In production the frontend is served from the same Container App URL (same origin),
     # so CORS only applies when calling the API from a different domain.
-    # Local development: http://localhost:5173 (Vite dev server).
     allowed_origins = [o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()]
 
     app.add_middleware(
@@ -55,17 +64,26 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # API routes — must all be registered before the static files mount
+    # Inject request_id into every log record so log lines are queryable by request.
+    # Done here (after app creation) so the filter applies to all loggers the app uses.
+    logging.getLogger().addFilter(RequestIDFilter())
+
+    # ── Health endpoints — unversioned (Container Apps probes + monitoring dashboards) ──
+    # These must remain stable infrastructure endpoints regardless of API version.
     app.include_router(health_router)
-    app.include_router(config_router)
-    app.include_router(auth_router)
-    app.include_router(chat_router)
-    app.include_router(content_router)
-    app.include_router(upload_router)
-    app.include_router(documents_router)
-    app.include_router(feedback_router)
-    app.include_router(speech_router)
-    app.include_router(history_router)
+
+    # ── Versioned API routes ──────────────────────────────────────────────────────────
+    # All user-facing endpoints are prefixed with /v1 so breaking changes can be
+    # introduced as /v2 without forcing simultaneous migration of all clients.
+    app.include_router(config_router,    prefix="/v1")
+    app.include_router(auth_router,      prefix="/v1")
+    app.include_router(chat_router,      prefix="/v1")
+    app.include_router(content_router,   prefix="/v1")
+    app.include_router(upload_router,    prefix="/v1")
+    app.include_router(documents_router, prefix="/v1")
+    app.include_router(feedback_router,  prefix="/v1")
+    app.include_router(speech_router,    prefix="/v1")
+    app.include_router(history_router,   prefix="/v1")
 
     # Serve the React build in production (Docker).
     # html=True → unknown paths return index.html so React Router handles client-side routing.

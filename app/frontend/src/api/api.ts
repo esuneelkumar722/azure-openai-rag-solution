@@ -15,7 +15,7 @@ async function _authHeaders(): Promise<Record<string, string>> {
 }
 
 export async function getConfig(): Promise<FrontendConfig> {
-  const res = await fetch("/config");
+  const res = await fetch("/v1/config");
   if (!res.ok) throw new Error("Failed to load app configuration");
   return res.json() as Promise<FrontendConfig>;
 }
@@ -35,7 +35,7 @@ export async function chatStream(
 ): Promise<void> {
   const authHeaders = await _authHeaders();
 
-  const res = await fetch("/chat/stream", {
+  const res = await fetch("/v1/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify(request),
@@ -101,7 +101,7 @@ export async function uploadDocument(file: File): Promise<{ filename: string; ch
   const form = new FormData();
   form.append("file", file);
 
-  const res = await fetch("/upload", { method: "POST", headers: authHeaders, body: form });
+  const res = await fetch("/v1/upload", { method: "POST", headers: authHeaders, body: form });
   if (!res.ok) {
     const detail = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(detail.detail ?? "Upload failed");
@@ -116,7 +116,7 @@ export async function submitFeedback(
   comment = ""
 ): Promise<void> {
   const authHeaders = await _authHeaders();
-  await fetch("/feedback", {
+  await fetch("/v1/feedback", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({ session_id: sessionId, message_id: messageId, rating, comment }),
@@ -125,7 +125,7 @@ export async function submitFeedback(
 
 export async function exportConversation(sessionId: string): Promise<string> {
   const authHeaders = await _authHeaders();
-  const res = await fetch(`/history/${sessionId}/export`, { headers: authHeaders });
+  const res = await fetch(`/v1/history/${sessionId}/export`, { headers: authHeaders });
   if (!res.ok) throw new Error(`Export failed: ${res.status}`);
   return res.text();
 }
@@ -139,7 +139,7 @@ export async function exportConversation(sessionId: string): Promise<string> {
  */
 export async function listDocuments(): Promise<DocumentInfo[]> {
   const authHeaders = await _authHeaders();
-  const res = await fetch("/documents", { headers: authHeaders });
+  const res = await fetch("/v1/documents", { headers: authHeaders });
   if (!res.ok) throw new Error(`Failed to list documents: ${res.status}`);
   return res.json() as Promise<DocumentInfo[]>;
 }
@@ -150,7 +150,7 @@ export async function listDocuments(): Promise<DocumentInfo[]> {
  */
 export async function deleteDocument(filename: string): Promise<void> {
   const authHeaders = await _authHeaders();
-  const res = await fetch(`/documents/${encodeURIComponent(filename)}`, {
+  const res = await fetch(`/v1/documents/${encodeURIComponent(filename)}`, {
     method: "DELETE",
     headers: authHeaders,
   });
@@ -169,7 +169,7 @@ export async function deleteDocument(filename: string): Promise<void> {
  */
 export async function synthesizeSpeech(text: string, voice: string): Promise<Blob> {
   const authHeaders = await _authHeaders();
-  const res = await fetch("/speech", {
+  const res = await fetch("/v1/speech", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({ text, voice }),

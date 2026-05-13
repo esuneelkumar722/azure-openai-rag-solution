@@ -623,6 +623,9 @@ phase = "idle"       → action bar (feedback, analysis, export) appears
 | How does query rewriting work? | `rag/query_rewriter.py` + `rag/prompts/query_rewrite.jinja2` |
 | How does rate limiting work? | `core/rate_limiter.py` (slowapi, JWT oid as bucket key; Redis backend when `USE_REDIS_RATE_LIMIT=true`) |
 | How do health probes work? | `api/health.py` — `/health/live` (liveness), `/health/ready` (readiness with dep check), `/health` (full status) |
+| How does correlation ID tracking work? | `core/correlation.py` (`CorrelationIDMiddleware` + `RequestIDFilter`) — generates/reads `X-Request-ID`, attaches to OTel spans and logs |
+| How does prompt injection detection work? | `core/prompt_injection.py` (`check_prompt_injection()`) — regex patterns, called in `api/chat.py` before Content Safety |
+| How are API endpoints versioned? | `app.py` — all user-facing routers use `prefix="/v1"`, health endpoints are unversioned |
 | How does content safety filtering work? | `core/content_safety.py` (`check_text()`) + `api/chat.py` Gate 1 + `rag/approach.py` Gate 2 |
 | How does context budget trimming work? | `rag/context_budget.py` (`fit_to_budget()`) |
 | How does semantic caching work? | `rag/semantic_cache.py` (`SemanticCache` — lookup + store) |
