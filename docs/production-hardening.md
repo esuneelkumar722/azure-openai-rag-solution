@@ -225,7 +225,7 @@ def fit_to_budget(
     ranked = sorted(sources, key=lambda s: s.reranker_score or s.score, reverse=True)
     kept_sources = []
     for source in ranked:
-        cost = _token_count(f"[{len(kept_sources)+1}]: {source.content}\n\n")
+        cost = _token_count(f"[{len(kept_sources)+1}]: {source.llm_content}\n\n")
         if cost <= remaining:
             kept_sources.append(source)
             remaining -= cost
@@ -915,6 +915,102 @@ customMetrics
 
 ---
 
+## 11. Client Timeouts
+
+### The Problem: Cascading Hangs
+
+When an Azure service (OpenAI, AI Search) experiences latency spikes or becomes unresponsive, the Python process holds the connection open indefinitely. With 2 uvicorn workers, it only takes 2 stuck requests to exhaust all workers — every subsequent request queues behind the hung ones, even if the issue only affects one service.
+
+### The Solution: Explicit Timeouts
+
+Every external Azure client is configured with a hard timeout:
+
+| Client | Timeout | Rationale |
+|--------|---------|-----------|
+| `AsyncAzureOpenAI` | 30 s | Streaming responses start within seconds; 30 s covers cold-start edge cases |
+| `SearchClient.search()` | 15 s | Search is index-local, P99 latency < 2 s; 15 s catches network partitions |
+
+```python
+# core/azure_clients.py — OpenAI client
+openai_client = AsyncAzureOpenAI(
+    azure_endpoint=settings.azure_openai_endpoint,
+    azure_ad_token=token.token,
+    api_version=settings.azure_openai_api_version,
+    timeout=30.0,  # prevents indefinite hangs during latency spikes
+)
+
+# rag/retriever.py — Search timeout
+response = await asyncio.wait_for(
+    self._search.search(**params), timeout=15.0
+)
+```
+
+When the timeout fires, the caller gets a `TimeoutError` that surfaces as a 500 with a descriptive message. Workers are freed immediately and can serve the next request.
+
+---
+
+## 12. Message Size Validation
+
+### The Problem: Oversized Payloads
+
+Without input validation, a client can POST a message with millions of characters. Even before GPT sees it, the Content Safety API (10,000 char limit) silently truncates it, and tiktoken tokenisation on a multi-MB string consumes seconds of CPU.
+
+### The Solution: Pydantic Field Constraints
+
+```python
+# models/chat.py
+class ChatMessage(BaseModel):
+    role: str
+    content: str = Field(..., min_length=1, max_length=32_000)
+```
+
+**Why 32,000 chars?** ≈ 8,000 tokens, which is a generous upper bound for any reasonable question. This rejects empty messages (min_length=1) and token-bomb payloads (max_length=32,000) at the FastAPI validation layer before any processing runs.
+
+On violation: HTTP 422 with a Pydantic validation error — no embedding, no search, no GPT call.
+
+---
+
+## 13. Environment-Based Configuration
+
+### The Problem: API Docs Exposed in Production
+
+FastAPI's `/docs` (Swagger UI) and `/openapi.json` endpoints expose the full API schema — every endpoint, parameter, and response model. In development this is helpful. In production it is an information disclosure risk.
+
+### The Solution: `ENVIRONMENT` Setting
+
+```python
+# core/config.py
+environment: str = "dev"  # "dev" or "prod"
+
+# app.py
+expose_docs = settings.environment == "dev"
+app = FastAPI(
+    docs_url="/docs" if expose_docs else None,
+    openapi_url="/openapi.json" if expose_docs else None,
+)
+```
+
+**Terraform wiring:** `ENVIRONMENT = var.environment` is mapped in `locals-app-env.tf` and defaults to `"dev"`. Set `environment = "prod"` in `terraform.tfvars` for production deployments to disable docs automatically.
+
+---
+
+## 14. Retry Jitter
+
+### The Problem: Thundering Herd
+
+When Azure Blob Storage returns HTTP 429 (throttled), all concurrent ingestion tasks retry at exactly the same intervals (2s, 4s, 8s). They hit the service in lockstep, causing another 429, creating a sustained oscillation that degrades throughput.
+
+### The Solution: Random Jitter
+
+```python
+# ingestion/retry.py
+wait = base_delay ** (attempt + 1) + random.uniform(0, 1)
+```
+
+Adding 0–1 second of random jitter to each retry spreads the requests across time. Over N concurrent tasks, this distributes retries uniformly rather than bunching them at the same instant.
+
+---
+
 ## Summary
 
 | Feature | Problem Solved | Where | Default |
@@ -927,5 +1023,9 @@ customMetrics
 | Health probes | Silent broken instances | `api/health.py` + Container Apps Terraform | Always on |
 | Dead-letter queue | Infinite retry on bad documents | `ingestion/job_runner.py` + `ingestion-failed` queue | Always on (max 3 retries) |
 | CORS configuration | Hardcoded allowed origins | `app.py` + `CORS_ALLOWED_ORIGINS` env var | localhost:5173 |
+| Client timeouts | Cascading hangs from slow Azure services | `core/azure_clients.py`, `rag/retriever.py` | OpenAI: 30s, Search: 15s |
+| Message size limits | Token bomb / oversized payloads | `models/chat.py` | 1–32,000 chars per message |
+| Retry jitter | Thundering-herd retries | `ingestion/retry.py` | 0–1s random jitter |
+| Environment-based config | OpenAPI docs exposed in production | `core/config.py`, `app.py` | `dev` (docs visible) |
 
 All features are transparent to healthy normal usage — they only activate at the edges of the system.

@@ -101,8 +101,10 @@ def fit_to_budget(
     )
     kept_sources: list[SearchResult] = []
     for source in ranked:
-        # Token cost approximates how system.jinja2 renders each source: "[N]: content\n\n"
-        tokens = _token_count(f"[{len(kept_sources) + 1}]: {source.content}\n\n")
+        # Token cost must match what actually reaches the LLM. When parent-child chunking
+        # is enabled, llm_content returns the full parent passage (~512 tokens) rather than
+        # the child chunk (~128 tokens). Counting child tokens here would under-budget by ~4x.
+        tokens = _token_count(f"[{len(kept_sources) + 1}]: {source.llm_content}\n\n")
         if tokens <= remaining:
             kept_sources.append(source)
             remaining -= tokens

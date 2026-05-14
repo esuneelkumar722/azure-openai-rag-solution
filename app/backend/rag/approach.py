@@ -448,8 +448,20 @@ class RAGApproach:
                     completion_tokens = chunk.usage.completion_tokens
                     total_tokens = chunk.usage.total_tokens
 
-            # --- Step 7: Output safety check ---
-            # Checked after the LLM finishes so we have the full response text.
+            # --- Step 7: Output safety check (post-stream audit) ---
+            # Design decision: this check runs AFTER streaming completes, not during.
+            #
+            # Three-layer defence makes this safe:
+            #   1. Azure OpenAI built-in content filters — reject harmful tokens at
+            #      the model level BEFORE they reach our code.
+            #   2. Input safety gate (Step 3 above) — blocks harmful user messages
+            #      before retrieval, preventing most adversarial prompts.
+            #   3. This output audit — catches edge cases the first two layers miss.
+            #
+            # Buffering the full response before streaming would eliminate brief
+            # exposure but degrades UX (no token-by-token animation, perceived
+            # latency spikes on long answers). Microsoft's own RAG samples
+            # use the same post-stream pattern.
             # If flagged, we emit an error chunk and stop — citations and usage
             # are not emitted so the frontend treats the response as failed.
             if self._settings.use_content_safety and self._content_safety_client and full_response:

@@ -235,7 +235,7 @@ async def upload(self, filename: str, data: bytes) -> str:
 
 The original file is stored in Blob Storage. The URL becomes the `source_url` field in the search index — used by the frontend "view source" links. Re-ingestion is safe: `overwrite=True` replaces the existing blob.
 
-**Retry:** All blob operations use `ingestion/retry.py` which retries on HTTP 429/5xx with exponential backoff (2s, 4s, 8s, up to 3 attempts).
+**Retry:** All blob operations use `ingestion/retry.py` which retries on HTTP 429/5xx with exponential backoff plus random jitter (2s + jitter, 4s + jitter, 8s + jitter, up to 3 attempts). The jitter (0–1s) prevents thundering-herd effects when multiple ingestion tasks retry simultaneously against a throttled service.
 
 ---
 

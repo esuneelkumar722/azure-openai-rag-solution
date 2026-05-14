@@ -1,6 +1,6 @@
 # Feature Flags Reference
 
-This system is built around the principle that every optional capability should be independently toggleable without changing code. All 17 feature flags are environment variables read by `core/config.py` at startup.
+This system is built around the principle that every optional capability should be independently toggleable without changing code. All 17 feature flags plus the `ENVIRONMENT` setting are environment variables read by `core/config.py` at startup.
 
 **How flags flow from Terraform to the running application:**
 
@@ -1022,3 +1022,9 @@ Both features compose correctly. When both are enabled:
 | `USE_CONTENT_SAFETY` | false | safety | Azure AI Content Safety input/output filtering |
 | `USE_APPLICATION_INSIGHTS` | true | observability | OTel → Application Insights |
 | `USE_LANGUAGE_PICKER` | false | ui | Multi-language selector |
+
+### Non-Flag Settings
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `ENVIRONMENT` | `"dev"` | `"dev"` exposes `/docs` and `/openapi.json`; `"prod"` disables them |

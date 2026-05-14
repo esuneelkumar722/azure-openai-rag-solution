@@ -12,7 +12,7 @@ All endpoints are served from the Container App URL in production or `http://loc
 
 **Correlation ID:** Every response includes `X-Request-ID` in the response headers. Include this ID in bug reports — it links directly to the request trace in Application Insights.
 
-**Interactive docs:** Visit `http://localhost:8000/docs` (Swagger UI) or `http://localhost:8000/redoc` when the backend is running.
+**Interactive docs:** Visit `http://localhost:8000/docs` (Swagger UI) when the backend is running. Only available when `ENVIRONMENT=dev` (the default). In production (`ENVIRONMENT=prod`), `/docs` and `/openapi.json` are disabled to prevent information disclosure.
 
 ---
 
@@ -134,7 +134,7 @@ The core RAG endpoint. Streams a grounded answer as NDJSON (newline-delimited JS
 
 **Fields:**
 
-- `messages` — full conversation history. Last message must be `role: "user"`.
+- `messages` — full conversation history. Last message must be `role: "user"`. Each message's `content` must be 1–32,000 characters (enforced by Pydantic — returns HTTP 422 if violated).
 - `session_id` — optional UUID. When `USE_CHAT_HISTORY_COSMOS=true`, prior turns are loaded from Cosmos and the new turn is saved after the response.
 - `overrides.retrieval_mode` — `"hybrid"` (default, BM25+vector), `"text"` (BM25 only), `"vectors"` (vector only)
 - `overrides.use_semantic_ranker` — `null` uses the app default; `true`/`false` overrides for this request

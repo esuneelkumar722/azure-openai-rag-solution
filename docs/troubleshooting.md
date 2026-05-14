@@ -175,6 +175,17 @@ sku {
 
 ## Azure OpenAI Issues
 
+### OpenAI request times out (30-second timeout)
+
+**When it occurs:** During `/chat/stream` requests when Azure OpenAI is slow to respond.
+
+**Cause:** The `AsyncAzureOpenAI` client is configured with a 30-second global timeout. If Azure OpenAI does not begin streaming within that window, the request is aborted.
+
+**Fix:**
+- Check Azure OpenAI resource health and TPM quota usage in the Azure Portal
+- If you are hitting TPM limits, reduce `top_k` (fewer source tokens sent to GPT) or enable semantic caching to reduce duplicate calls
+- Transient cold-start delays on low-traffic deployments can also cause timeouts — retry the request
+
 ### "Please provide a custom subdomain for token authentication"
 
 **Error:**
@@ -209,6 +220,17 @@ output "endpoint" {
 ---
 
 ## Azure AI Search Issues
+
+### `TimeoutError: Azure AI Search did not respond within 15 seconds`
+
+**When it occurs:** During `/chat/stream` requests when Azure AI Search is experiencing latency spikes or network partitions.
+
+**Cause:** The retriever wraps search calls in a 15-second `asyncio.wait_for` timeout to prevent indefinite hangs that would consume uvicorn workers.
+
+**Fix:**
+- Check Azure AI Search service health in the Azure Portal → Resource health
+- If the service is healthy, the issue is likely a transient network partition — retry the request
+- If it happens frequently, check if the search index is under heavy indexing load (concurrent ingestion reduces query throughput)
 
 ### `Semantic search is not enabled for this service`
 

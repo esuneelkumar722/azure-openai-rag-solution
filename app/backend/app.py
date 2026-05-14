@@ -35,14 +35,17 @@ async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONR
 
 
 def create_app() -> FastAPI:
+    # Disable Swagger UI and OpenAPI schema in production to avoid exposing the full
+    # API surface to unauthenticated callers. Dev environment keeps /docs for convenience.
+    expose_docs = settings.environment == "dev"
+
     app = FastAPI(
         title="Azure OpenAI RAG Solution",
         description="Enterprise RAG platform on Azure",
         version="1.0.0",
         lifespan=lifespan,
-        # Keep the OpenAPI schema at the standard path — versioning is on the routes, not the docs
-        docs_url="/docs",
-        openapi_url="/openapi.json",
+        docs_url="/docs" if expose_docs else None,
+        openapi_url="/openapi.json" if expose_docs else None,
     )
 
     # Inject X-Request-ID into every request and propagate it through logs + OTel spans

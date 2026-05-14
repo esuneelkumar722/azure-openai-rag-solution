@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import random
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -55,9 +56,11 @@ async def with_retry[T](
         if attempt == max_retries - 1:
             raise last_exc  # type: ignore[misc]
 
-        wait = base_delay ** (attempt + 1)
+        # Jitter prevents thundering herd: without it, all replicas that hit a 429
+        # at the same moment retry at the exact same time, causing repeated spikes.
+        wait = base_delay ** (attempt + 1) + random.uniform(0, 1)
         logger.warning(
-            "%s failed (attempt %d/%d), retrying in %.0fs: %s",
+            "%s failed (attempt %d/%d), retrying in %.1fs: %s",
             operation,
             attempt + 1,
             max_retries,

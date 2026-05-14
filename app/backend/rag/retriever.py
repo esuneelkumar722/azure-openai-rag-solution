@@ -91,7 +91,11 @@ class Retriever:
             params["filter"] = " or ".join(conditions)
 
         results: list[SearchResult] = []
-        response = await self._search.search(**params)
+        # Timeout prevents cascading hangs when Azure AI Search has latency spikes.
+        try:
+            response = await asyncio.wait_for(self._search.search(**params), timeout=15.0)
+        except TimeoutError:
+            raise TimeoutError("Azure AI Search did not respond within 15 seconds")
         async for doc in response:
             results.append(
                 SearchResult(

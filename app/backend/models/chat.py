@@ -5,7 +5,9 @@ from pydantic import BaseModel, Field
 
 class Message(BaseModel):
     role: Literal["user", "assistant", "system"]
-    content: str
+    # 32 000 chars ≈ 8 000 tokens — generous limit that covers any reasonable question
+    # while blocking multi-MB payloads that waste compute on token counting and regex.
+    content: str = Field(..., min_length=1, max_length=32_000)
 
 
 class RAGOverrides(BaseModel):

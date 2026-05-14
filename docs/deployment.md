@@ -176,6 +176,7 @@ Optional: enable additional services from the start:
 use_chat_history_cosmos     = true   # server-side conversation history
 use_ai_project              = true   # AI Foundry for adversarial evaluation
 use_speech_output_azure     = true   # Azure Neural TTS
+environment                 = "prod" # disables /docs and /openapi.json (default: "dev")
 ```
 
 ### Step 3: Deploy Infrastructure

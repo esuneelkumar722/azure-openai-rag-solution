@@ -340,7 +340,7 @@ This vector represents the semantic meaning of the question.
 
 ### 4b: Hybrid Search Request
 
-The search sends both a text query and a vector query simultaneously:
+The search sends both a text query and a vector query simultaneously. A 15-second `asyncio.wait_for` timeout wraps the search call to prevent cascading hangs when Azure AI Search experiences latency spikes:
 
 ```python
 # rag/retriever.py — search()
@@ -356,8 +356,11 @@ params = {
     "top": overrides.top_k,          # final number of results (default 5)
     "query_type": QueryType.SEMANTIC,
     "semantic_configuration_name": "default",
-    "select": ["id","content","title","source_url","page_number"],
+    "select": ["id","content","parent_content","title","source_url","page_number"],
 }
+
+# Timeout prevents indefinite hangs during Azure AI Search latency spikes.
+response = await asyncio.wait_for(search_client.search(**params), timeout=15.0)
 ```
 
 `k_nearest_neighbors=top_k * 2` means if `top_k=5`, the vector search fetches 10 candidates. This over-fetching gives the semantic ranker more options to choose from, improving final result quality.
@@ -501,6 +504,10 @@ Fixed     = system_base tokens + current message tokens  (never removed)
 Remaining = Available - Fixed
 
 Fit sources: sorted by reranker_score desc, add until no space
+             Token counting uses source.llm_content (= parent_content when
+             parent-child chunking is enabled, else content). This ensures
+             the budget accounts for the full text sent to GPT, not the
+             smaller child chunk used for retrieval scoring.
 Fit history: newest-to-oldest, add until no space → oldest turns dropped
 ```
 
@@ -510,23 +517,22 @@ When trimming occurs, a warning is logged. Normal users with short conversations
 
 ## Step 6: Building the Grounded System Prompt
 
-The system prompt is assembled using a Jinja2 template (`rag/prompts/system.jinja2`):
+The system prompt is assembled in two parts. First, the Jinja2 template (`rag/prompts/system.jinja2`) provides the instructions. Then, the retrieved sources are assembled in Python using `source.llm_content` — which returns the parent passage (~512 tokens) when parent-child chunking is enabled, or the chunk content otherwise:
 
-```jinja2
-{# rag/prompts/system.jinja2 #}
-You are an intelligent assistant helping users find information from technical documents.
+```python
+# rag/approach.py — source assembly
+instructions = jinja_env.get_template("system.jinja2").render()
 
-Rules you must follow:
-- Answer using ONLY the information in the SOURCES section below.
-- If the answer is not in the sources, say: "I don't have information about that."
-- Cite every piece of information with [SOURCE_ID] immediately after the sentence.
-- Be concise. Use bullet points for lists.
+sources_lines = "\n\n".join(
+    f"[{i + 1}]: {r.llm_content}"
+    for i, r in enumerate(budget.sources)
+)
+sources_message = f"SOURCES:\n{sources_lines}"
 
-SOURCES:
-{% for source in sources %}
-[{{ source.id }}]: {{ source.content }}
-
-{% endfor %}
+openai_messages = [
+    {"role": "system", "content": instructions},
+    {"role": "system", "content": sources_message},
+]
 ```
 
 The retrieved chunks are rendered into this template as the `sources` variable. The complete system prompt — including all source text — is sent to GPT along with the conversation history.

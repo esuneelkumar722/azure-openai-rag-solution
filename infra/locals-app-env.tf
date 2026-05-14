@@ -69,6 +69,10 @@ locals {
     # Security
     USE_PROMPT_INJECTION_DETECTION = tostring(var.use_prompt_injection_detection)
 
+    # Environment — controls runtime behaviour like OpenAPI docs exposure.
+    # "dev" exposes /docs; "prod" disables it.
+    ENVIRONMENT = var.environment
+
     # Advanced RAG feature flags
     USE_MULTI_QUERY     = tostring(var.use_multi_query)
     MULTI_QUERY_COUNT   = tostring(var.multi_query_count)

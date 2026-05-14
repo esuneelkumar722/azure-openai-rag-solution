@@ -162,6 +162,9 @@ class Settings(BaseSettings):
     use_chat_history_cosmos: bool = False
     ...
 
+    # Runtime behaviour
+    environment: str = "dev"  # "dev" exposes /docs; "prod" disables it
+
 settings = Settings()  # reads .env on import
 ```
 
@@ -296,7 +299,7 @@ if _is_conversational(user_message):
 - Cite sources by their number like [1] or [2] immediately after each fact you use.
 SOURCES:
 {% for source in sources %}
-[{{ loop.index }}]: {{ source.content }}
+[{{ loop.index }}]: {{ source.llm_content }}
 {% endfor %}
 ```
 

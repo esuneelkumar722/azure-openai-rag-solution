@@ -103,10 +103,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 app.state.speech_token_cache = {"token": resp.text, "expires_at": time.monotonic() + 540}
                 logger.info("Speech token pre-warmed at startup.")
 
+    # Global timeout prevents indefinite hangs when Azure OpenAI has latency spikes.
+    # All chat.completions.create() calls inherit this default — no per-call timeout needed.
     app.state.openai_client = AsyncAzureOpenAI(
         azure_endpoint=settings.azure_openai_endpoint,
         azure_ad_token_provider=openai_token_provider,
         api_version=settings.azure_openai_api_version,
+        timeout=30.0,
     )
 
     app.state.search_client = SearchClient(

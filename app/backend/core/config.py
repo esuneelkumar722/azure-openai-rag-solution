@@ -172,5 +172,10 @@ class Settings(BaseSettings):
     use_language_picker: bool = False
     use_integrated_vectorization: bool = False
 
+    # ----- Environment -----
+    # Controls environment-specific behaviour: OpenAPI docs exposure, log verbosity.
+    # Set via ENVIRONMENT env var — Terraform passes this from var.environment.
+    environment: str = "dev"
+
 
 settings = Settings()
