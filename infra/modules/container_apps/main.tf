@@ -64,7 +64,9 @@ resource "azurerm_container_app" "backend" {
   name                         = var.app_name
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = var.resource_group_name
-  revision_mode                = "Single"
+  # Multiple revision mode enables traffic splitting and instant rollback without
+  # a redeploy — the CI/CD deploy step updates only the active revision's image.
+  revision_mode                = "Multiple"
   tags                         = var.tags
 
   identity {
@@ -163,6 +165,18 @@ resource "azurerm_container_app" "backend" {
         failure_count_threshold = 3
         success_count_threshold = 1
       }
+    }
+
+    # min_replicas = 1 keeps one replica always warm to avoid cold start latency.
+    # max_replicas caps spend while allowing burst capacity under load.
+    # The http_scale_rule adds a replica each time concurrent requests per replica
+    # exceed the threshold — keeps p95 latency flat as traffic grows.
+    min_replicas = var.container_min_replicas
+    max_replicas = var.container_max_replicas
+
+    http_scale_rule {
+      name                = "http-concurrency"
+      concurrent_requests = var.scale_concurrent_requests
     }
   }
 }

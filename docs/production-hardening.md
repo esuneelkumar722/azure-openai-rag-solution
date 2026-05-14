@@ -878,6 +878,24 @@ Returns every log line and span for that exact request — from the incoming HTT
 
 ## 10. Observability Metrics
 
+### OpenTelemetry Span Scope
+
+Every RAG request is wrapped in a single `rag.run` span that covers the complete pipeline — from query rewriting through retrieval, generation, content safety, and citation emission. The span is opened before the `try/except` block, so all attributes (token counts, cost estimate, chunks retrieved) are recorded on the active span rather than on an already-closed one.
+
+This matters for distributed tracing in App Insights: without the correct scope, the span appears as a brief no-op entry with no attributes, and child spans from Azure OpenAI and AI Search are not properly nested under it.
+
+```
+with _tracer.start_as_current_span("rag.run") as span:
+    try:
+        # ... entire RAG pipeline ...
+        span.set_attribute("openai.prompt_tokens", prompt_tokens)
+        span.set_attribute("rag.estimated_cost_usd", estimated_cost)
+    except Exception as exc:
+        ...
+```
+
+### Custom Metrics
+
 The following custom metrics are emitted to Application Insights via OpenTelemetry:
 
 | Metric | Type | What to watch for |
@@ -1018,6 +1036,34 @@ Adding 0–1 second of random jitter to each retry spreads the requests across t
 
 The Terraform modules include several production-grade configurations that activate based on the `environment` variable or dedicated feature flags.
 
+### Container App Scaling
+
+The Container App is configured with explicit scaling rules so it handles load without manual intervention:
+
+```hcl
+# infra/variables.tf defaults
+container_min_replicas     = 1   # always one warm instance — no cold start latency
+container_max_replicas     = 5   # caps spend; raise for high-traffic production
+scale_concurrent_requests  = 10  # adds a replica per 10 concurrent in-flight requests
+```
+
+Override per environment in `terraform.tfvars`:
+
+```hcl
+# prod — higher ceiling, same warm floor
+container_min_replicas    = 1
+container_max_replicas    = 10
+scale_concurrent_requests = 10
+```
+
+The scaler is HTTP-based (concurrent requests per replica). Because each RAG request holds an open streaming connection for 3–8 seconds on average, concurrent request count is a better signal than CPU for this workload.
+
+### Multiple Revision Mode
+
+The Container App uses `revision_mode = "Multiple"`. This enables traffic splitting between revisions and allows instant rollback without redeployment — you switch traffic weight to the previous revision in the portal or via CLI in seconds. In `Single` mode a rollback requires pushing a new image.
+
+In the CI/CD pipeline the deploy step still routes 100% traffic to the latest revision. The `Multiple` mode is the safety net for manual intervention after deployment.
+
 ### Private Endpoints (Network Isolation)
 
 When `use_private_endpoints = true`, a VNet with private endpoints is provisioned for OpenAI, AI Search, and Storage. All traffic between Container Apps and PaaS services routes over private IPs, removing public internet exposure entirely.
@@ -1090,9 +1136,44 @@ Without diagnostic settings, Azure service-level issues (throttling, auth failur
 
 The GitHub Actions pipeline (`.github/workflows/ci.yml`) includes several production-grade safeguards.
 
+### Static Type Checking
+
+`mypy` runs in the backend quality gate job immediately after `ruff`. With `strict = false`, it catches real type errors (wrong argument types, missing return values, incorrect attribute access) without being noisy about missing stubs in third-party libraries. Type errors that would only surface at runtime — typically deep in the RAG pipeline under specific flag combinations — are caught here before any test or image build runs.
+
+```yaml
+# .github/workflows/ci.yml
+- name: Type check with mypy
+  run: mypy app/backend
+```
+
+### Frontend Unit Tests
+
+The frontend vitest suite (49 tests covering API layer, session history, MSAL config, and i18n translations) runs in the frontend quality gate job between TypeScript type checking and the production build. Because `npm test` is configured as `vitest run` (one-shot, no watch), it exits with a non-zero code on failure and blocks the build step.
+
+Previously, the CI job ran only `tsc --noEmit` and `npm run build`. Type checking alone cannot verify runtime behaviour — a component that passes type checking can still call an API incorrectly or handle session state wrong. The vitest suite covers that gap.
+
 ### Dependency Vulnerability Scanning
 
 `pip-audit` runs in the backend quality gate job after unit and integration tests. It checks every installed Python package against the [Python Packaging Advisory Database](https://github.com/pypa/advisory-database) for known CVEs. A vulnerable dependency fails the pipeline before any image is built.
+
+### Container Image Vulnerability Scanning
+
+After both Docker images are built and pushed to ACR, Trivy scans each image for OS-level and library-level vulnerabilities. The scan exits with code 1 on any unfixed CRITICAL or HIGH finding, blocking the downstream deploy job.
+
+```yaml
+- name: Scan backend image for vulnerabilities
+  uses: aquasecurity/trivy-action@0.31.0
+  with:
+    image-ref: ${{ needs.terraform.outputs.acr_registry }}/backend:${{ github.sha }}
+    format: table
+    exit-code: "1"
+    ignore-unfixed: true
+    severity: "CRITICAL,HIGH"
+```
+
+`ignore-unfixed: true` skips vulnerabilities that have no available fix — flagging them would create permanent noise without a remediation path. Once a fix is released, the package should be updated and the finding will re-appear until it is resolved.
+
+The scan runs against the already-pushed image in ACR using the active OIDC session. No separate registry credentials are needed.
 
 ### Dockerfile HEALTHCHECK
 
@@ -1151,6 +1232,13 @@ The pre-release adversarial workflow (`safety_adversarial.yml`) uses the same OI
 | KV RBAC authorization | Legacy access policies lack PIM/CA | `infra/modules/ai_foundry/` | Always on |
 | Cosmos TTL | Unbounded conversation history growth | `infra/modules/cosmos/` | Off (opt-in via `conversation_ttl_seconds`) |
 | Diagnostic settings | Missing platform logs | `infra/modules/monitoring/` | Always on |
+| OTel span scope | Span closed before pipeline runs — attributes dropped | `rag/approach.py` | Always on |
+| Container App scaling | Fixed single replica, no scale-out under load | `infra/modules/container_apps/main.tf` | min=1, max=5, concurrent=10 |
+| Multiple revision mode | No traffic split or instant rollback capability | `infra/modules/container_apps/main.tf` | Always on |
+| mypy type checking | Runtime type errors not caught in CI | `.github/workflows/ci.yml` (backend job) | Always on |
+| Frontend vitest tests | 49 unit tests never executed in CI | `.github/workflows/ci.yml` (frontend job) | Always on |
+| Container image scanning | Vulnerable OS/library packages shipped to prod | `.github/workflows/ci.yml` (build-and-push job) | CRITICAL,HIGH unfixed |
+| Safety audit consistency | Non-sensitive values stored as GitHub Secrets | `.github/workflows/safety_adversarial.yml` | GitHub Variables |
 | Dependency vulnerability scan | Known CVEs in Python packages | `.github/workflows/ci.yml` (pip-audit) | Always on |
 | Dockerfile HEALTHCHECK | No Docker-native health status | `app/backend/Dockerfile` | Always on |
 | Expanded smoke test | Deployment passes with broken deps | `.github/workflows/ci.yml` (deploy job) | Always on |

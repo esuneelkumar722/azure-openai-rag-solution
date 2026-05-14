@@ -41,3 +41,21 @@ variable "infrastructure_subnet_id" {
   default     = null
   description = "Subnet ID for the Container Apps Environment. null = Azure-managed networking."
 }
+
+variable "container_min_replicas" {
+  type        = number
+  default     = 1
+  description = "Minimum number of Container App replicas. 1 ensures no cold starts."
+}
+
+variable "container_max_replicas" {
+  type        = number
+  default     = 5
+  description = "Maximum number of Container App replicas. Caps horizontal scale-out under load."
+}
+
+variable "scale_concurrent_requests" {
+  type        = number
+  default     = 10
+  description = "Concurrent HTTP requests per replica before scaling out. Tune based on average request latency."
+}

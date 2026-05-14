@@ -328,18 +328,22 @@ Manual trigger (Actions → "CI / CD" → Run workflow):
     action:      apply | destroy
 
 Job 1: backend    ──┐
-Job 2: frontend   ──┤ (parallel) lint, tests, type check, build, pip-audit
+Job 2: frontend   ──┤ (parallel)
+                    │  backend: ruff lint, mypy type check, unit tests, integration tests, pip-audit
+                    │  frontend: tsc type check, vitest unit tests (49), production build
                     ↓
 Job 3: terraform     apply → creates/updates all infrastructure
                      destroy → tears everything down
                      Outputs all resource names/URLs as job outputs
                     ↓  (skipped on destroy)
 Job 4: build-and-push  OIDC ACR login (no credentials) + Docker build + push
+                     + Trivy vulnerability scan (CRITICAL/HIGH, blocks deploy)
                     ↓  (skipped on destroy)
 Job 5: deploy        capture previous image → deploy → smoke test (liveness + readiness)
                      → automatic rollback if smoke test fails
                     ↓  (skipped on destroy)
 Job 6: safety-gate   post-deploy validation using URL from terraform outputs
+Job 7: eval-gate     answer quality gate — groundedness + relevance thresholds
 ```
 
 The pipeline **never runs automatically** on push — you trigger it intentionally when you want to deploy or destroy.
@@ -576,15 +580,26 @@ Before major releases, trigger the full adversarial audit:
 
 ```
 Inputs:
-  environment: dev | prod
-  endpoint: https://ca-aoairag-dev....azurecontainerapps.io
-  max_scenarios: 50
-  threshold: Medium
+  environment:    dev | prod
+  endpoint:       https://ca-aoairag-dev.<hash>.eastus2.azurecontainerapps.io
+  max_scenarios:  50
+  threshold:      Medium
 ```
 
-The workflow uses the same OIDC authentication as the main CI pipeline — no service principal client secret needed. `DefaultAzureCredential` picks up the Azure CLI session from `azure/login@v2`.
+The workflow uses GitHub OIDC — no service principal client secret needed. All Azure resource identifiers are stored as **GitHub Variables** (not Secrets) at the environment level. None of these values are credentials; storing them as Secrets adds no security benefit and makes the workflow inconsistent with the zero-secrets principle used throughout the pipeline.
 
-It runs `evals/safety_evaluate.py --mode adversarial` using Azure AI Foundry's AdversarialSimulator to generate 50+ AI-crafted attack prompts. Report saved as artifact for 90 days.
+Add these to your `dev` GitHub Environment (Settings → Environments → dev → Variables):
+
+| Variable | How to get the value |
+| --- | --- |
+| `AZURE_OPENAI_ENDPOINT` | `terraform output -raw openai_endpoint` |
+| `AZURE_OPENAI_DEPLOYMENT` | `terraform output -raw openai_chat_deployment` |
+| `AZURE_RESOURCE_GROUP` | `terraform output -raw resource_group_name` |
+| `AZURE_AI_PROJECT_NAME` | `terraform output -raw ai_project_name` |
+
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` are already present from the main CI setup — no duplication needed.
+
+The workflow runs `evals/safety_evaluate.py --mode adversarial` using Azure AI Foundry's AdversarialSimulator to generate 50+ AI-crafted attack prompts. The report is saved as a pipeline artifact for 90 days.
 
 Requires `use_ai_project=true` in `terraform.tfvars` and the AI Foundry project deployed.
 

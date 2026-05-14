@@ -1,11 +1,24 @@
 name: Safety — Adversarial Audit
 
 # Triggered MANUALLY from the GitHub Actions UI before a major release.
-# Go to: Actions → "Safety — Adversarial Audit" → "Run workflow"
+# Go to: Actions -> "Safety -- Adversarial Audit" -> "Run workflow"
 #
 # Uses Azure AI Foundry's AdversarialSimulator to auto-generate attack prompts
-# (50–100 scenarios). This is the thorough pre-release gate.
-# For the CI fast gate on every push, see ci.yml (manual mode, 21 scenarios).
+# (50-100 scenarios). This is the thorough pre-release gate.
+# For the CI fast gate on every deploy, see ci.yml (manual mode, 21 scenarios).
+#
+# AUTHENTICATION: GitHub OIDC only — no secrets stored anywhere.
+# All Azure resource identifiers are stored as GitHub Variables (non-sensitive)
+# at the environment level (Settings -> Environments -> dev / prod -> Variables).
+#
+# Required GitHub Variables (environment level):
+#   AZURE_CLIENT_ID          — managed identity client ID (OIDC subject)
+#   AZURE_TENANT_ID          — Entra ID tenant ID
+#   AZURE_SUBSCRIPTION_ID    — Azure subscription ID
+#   AZURE_OPENAI_ENDPOINT    — Azure OpenAI resource endpoint URL
+#   AZURE_OPENAI_DEPLOYMENT  — chat model deployment name
+#   AZURE_RESOURCE_GROUP     — resource group containing the AI Foundry project
+#   AZURE_AI_PROJECT_NAME    — AI Foundry project name (empty when use_ai_project=false)
 
 on:
   workflow_dispatch:
@@ -17,9 +30,9 @@ on:
         type: choice
         options: [dev, prod]
       endpoint:
-        description: "RAG backend URL to test against"
+        description: "RAG backend URL to test against (e.g. https://ca-aoairag-dev.<hash>.eastus2.azurecontainerapps.io)"
         required: true
-        default: "https://ca-aoairag-dev.braveglacier-8503059a.eastus2.azurecontainerapps.io"
+        default: ""
       max_scenarios:
         description: "Max adversarial scenarios to generate per attack type"
         required: false
@@ -58,13 +71,16 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      # All values come from GitHub Variables (non-sensitive resource identifiers).
+      # The OIDC session obtained above grants the managed identity permission to
+      # call OpenAI and AI Foundry — no API keys or connection strings needed.
       - name: Run adversarial safety evaluation
         env:
-          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
-          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}
+          AZURE_OPENAI_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT }}
+          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ vars.AZURE_OPENAI_DEPLOYMENT }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
-          AZURE_AI_PROJECT_NAME: ${{ secrets.AZURE_AI_PROJECT_NAME }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_AI_PROJECT_NAME: ${{ vars.AZURE_AI_PROJECT_NAME }}
         run: |
           python evals/safety_evaluate.py \
             --mode adversarial \

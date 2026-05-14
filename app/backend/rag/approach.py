@@ -186,390 +186,390 @@ class RAGApproach:
             span.set_attribute("rag.top_k", overrides.top_k)
             span.set_attribute("rag.use_semantic_ranker", str(overrides.use_semantic_ranker))
             span.set_attribute("rag.has_session", str(bool(self._session_id)))
-        try:
-            # --- Step 1: Load conversation history from Cosmos DB ---
-            # Keep history and current request messages separate so the context
-            # budget manager can trim them independently (history dropped before
-            # current message; oldest history dropped before newest).
-            history_messages: list[Message] = []
-            if (
-                self._session_id
-                and self._conversation_store is not None
-                and self._settings.use_chat_history_cosmos
-            ):
-                stored = await self._conversation_store.get_history(self._session_id)
-                if stored:
-                    history_messages = stored
-                    logger.info(
-                        "Loaded %d stored messages for session %s",
-                        len(stored),
-                        self._session_id,
+            try:
+                # --- Step 1: Load conversation history from Cosmos DB ---
+                # Keep history and current request messages separate so the context
+                # budget manager can trim them independently (history dropped before
+                # current message; oldest history dropped before newest).
+                history_messages: list[Message] = []
+                if (
+                    self._session_id
+                    and self._conversation_store is not None
+                    and self._settings.use_chat_history_cosmos
+                ):
+                    stored = await self._conversation_store.get_history(self._session_id)
+                    if stored:
+                        history_messages = stored
+                        logger.info(
+                            "Loaded %d stored messages for session %s",
+                            len(stored),
+                            self._session_id,
+                        )
+
+                current_messages = list(messages)
+                user_message = current_messages[-1].content
+
+                # --- Step 1b: Conversational shortcut for greetings / meta-questions ---
+                # When the user says "Hi", "Hello", or asks what the app does, skip the
+                # full retrieval pipeline and respond warmly without showing citations or
+                # token usage — these are not document queries.
+                if _is_conversational(user_message):
+                    welcome_prompt = self._jinja_env.get_template("welcome.jinja2").render()
+                    stream = await self._openai.chat.completions.create(
+                        model=self._settings.azure_openai_chat_deployment,
+                        messages=[
+                            {"role": "system", "content": welcome_prompt},
+                            {"role": "user", "content": user_message},
+                        ],
+                        temperature=0.7,
+                        stream=True,
+                    )
+                    full_response = ""
+                    async for chunk in stream:
+                        if chunk.choices and chunk.choices[0].delta.content:
+                            delta = chunk.choices[0].delta.content
+                            full_response += delta
+                            yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
+                    if self._session_id and self._conversation_store and self._settings.use_chat_history_cosmos:
+                        await self._conversation_store.save_turn(
+                            self._session_id, user_message, full_response, user_id=self._user_id,
+                        )
+                    return
+
+                # --- Step 2: Semantic cache lookup ---
+                # Embed the user message once here. The same embedding is reused
+                # for the cache store at the end, avoiding a second API call.
+                query_embedding: list[float] | None = None
+                if self._should_cache:
+                    query_embedding = await self._retriever.embed_query(user_message)
+                    cached = await self._semantic_cache.lookup(query_embedding)  # type: ignore[union-attr]
+                    if cached:
+                        _metric_cache_hit.add(1)  # cache served this request — no GPT call
+                        cached_citations = [Citation(**c) for c in json.loads(cached.citations_json)]
+                        yield DeltaStreamChunk(content=cached.response_text).model_dump_json() + "\n"
+                        yield CitationsStreamChunk(citations=cached_citations).model_dump_json() + "\n"
+                        return
+
+                thoughts: list[ThoughtStep] = []
+
+                # --- Step 3: Query rewriting ---
+                use_rewriting = (
+                    overrides.use_query_rewriting
+                    if overrides.use_query_rewriting is not None
+                    else self._settings.use_query_rewriting
+                )
+                all_messages = history_messages + current_messages
+                if use_rewriting and len(all_messages) > 1:
+                    query = await self._query_rewriter.rewrite(all_messages)
+                    thoughts.append(ThoughtStep(title="Rewritten search query", description=query))
+                else:
+                    query = user_message
+
+                thoughts.append(
+                    ThoughtStep(title="Original user question", description=user_message)
+                )
+
+                yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
+
+                # --- Step 3b: HyDE — generate a hypothetical answer for better vector search ---
+                # When use_hyde=true, we embed a fact-neutral hypothetical passage instead of
+                # the raw query. The hypothetical lives in the same embedding space as real
+                # document answers, closing the geometric gap between questions and answers.
+                # The hypothetical is discarded immediately after embedding — it never appears
+                # in the generation prompt or the user-facing response.
+                hyde_embedding: list[float] | None = None
+                if self._settings.use_hyde:
+                    import time as _time
+                    _hyde_start = _time.monotonic()
+                    hyde_text = await self._hyde.generate(query)
+                    hyde_embedding = await self._retriever.embed_query(hyde_text)
+                    _metric_hyde_latency_ms.record((_time.monotonic() - _hyde_start) * 1000)
+                    thoughts.append(ThoughtStep(
+                        title="HyDE hypothetical passage",
+                        description=f"{hyde_text}\n\n(Used only for vector search — discarded before generation)",
+                    ))
+                    yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
+
+                # --- Step 4: Retrieve ---
+                # Multi-query runs N query variations in parallel and fuses results with RRF,
+                # catching documents that different phrasings reach in embedding space.
+                # HyDE embedding is applied to the original query only — not variations —
+                # to avoid N extra LLM calls per request.
+                if self._settings.use_multi_query:
+                    variations = await self._multi_query.generate(query)
+                    all_queries = [query] + variations
+                    # hyde_embedding is for the original query; variations embed normally
+                    query_embeddings = [hyde_embedding] + [None] * len(variations)
+                    search_results: list[SearchResult] = await self._retriever.search_multi_query(
+                        queries=all_queries,
+                        overrides=overrides,
+                        user_id=self._user_id,
+                        user_groups=self._user_groups,
+                        query_embeddings=query_embeddings,
+                    )
+                    thoughts.append(ThoughtStep(
+                        title="Multi-query variations",
+                        description="\n".join(f"• {v}" for v in variations),
+                    ))
+                    yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
+                else:
+                    # Single search — BM25 uses real query, vector uses HyDE embedding when available
+                    search_results = await self._retriever.search(
+                        query,
+                        overrides,
+                        user_id=self._user_id,
+                        user_groups=self._user_groups,
+                        query_embedding=hyde_embedding,
                     )
 
-            current_messages = list(messages)
-            user_message = current_messages[-1].content
+                logger.info("Retrieved %d chunks for query: %s", len(search_results), query[:80])
 
-            # --- Step 1b: Conversational shortcut for greetings / meta-questions ---
-            # When the user says "Hi", "Hello", or asks what the app does, skip the
-            # full retrieval pipeline and respond warmly without showing citations or
-            # token usage — these are not document queries.
-            if _is_conversational(user_message):
-                welcome_prompt = self._jinja_env.get_template("welcome.jinja2").render()
+                thoughts_with_sources = thoughts + [
+                    ThoughtStep(
+                        title="Retrieved sources",
+                        description=f"{len(search_results)} chunks retrieved from Azure AI Search",
+                    )
+                ]
+
+                # --- Step 4b: CRAG relevance gate ---
+                # Checks whether the best-scoring result meets the minimum relevance threshold.
+                # If not, the retrieved documents are too tangential to produce a trustworthy
+                # answer — returning a clear "no relevant info" message prevents hallucination.
+                # Scores are normalised to 0–1 (reranker_score / 4.0 when semantic ranking is on).
+                if self._settings.use_crag and search_results:
+                    is_relevant, best_score = evaluate_relevance(
+                        search_results, self._settings.crag_min_score
+                    )
+                    thoughts_with_sources.append(ThoughtStep(
+                        title="CRAG relevance check",
+                        description=(
+                            f"Best score: {best_score:.2f}/1.0 | "
+                            f"Threshold: {self._settings.crag_min_score} | "
+                            f"{'Passed' if is_relevant else 'Blocked'}"
+                        ),
+                    ))
+                    yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
+
+                    if not is_relevant:
+                        _metric_crag_blocked.add(1)  # track how often the gate fires
+                        no_info_msg = (
+                            "I wasn't able to find relevant information about this topic "
+                            "in the available documents. The materials I have access to "
+                            "don't appear to cover this subject directly.\n\n"
+                            "Try rephrasing your question, or check whether the relevant "
+                            "documents have been uploaded."
+                        )
+                        yield DeltaStreamChunk(content=no_info_msg).model_dump_json() + "\n"
+                        yield CitationsStreamChunk(citations=[]).model_dump_json() + "\n"
+                        return
+
+                # --- Step 5: Apply context budget ---
+                # Measure the static instructions message alone — its token cost is fixed.
+                # Sources are measured individually inside fit_to_budget so it can drop
+                # the lowest-scored ones when the total would exceed the context limit.
+                system_base = self._jinja_env.get_template("system.jinja2").render()
+                budget = fit_to_budget(
+                    system_base=system_base,
+                    history=history_messages,
+                    current_messages=current_messages,
+                    sources=search_results,
+                    context_limit=self._settings.chat_context_limit,
+                    completion_reserve=self._settings.chat_completion_reserve,
+                )
+
+                if budget.was_trimmed:
+                    trim_parts: list[str] = []
+                    if budget.sources_dropped:
+                        trim_parts.append(f"{budget.sources_dropped} low-relevance source(s) removed")
+                    if budget.history_turns_dropped:
+                        trim_parts.append(f"{budget.history_turns_dropped} oldest turn(s) removed from history")
+                    thoughts_with_sources.append(
+                        ThoughtStep(
+                            title="Context budget applied",
+                            description=f"Trimmed to fit {self._settings.chat_context_limit:,}-token limit: {', '.join(trim_parts)}",
+                        )
+                    )
+
+                yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
+
+                # --- Step 6: Build grounded prompt and stream GPT response ---
+                # The system prompt is split into two separate messages:
+                #
+                #  Message 1 — static instructions (always identical across requests)
+                #               Azure OpenAI caches this prefix automatically when the
+                #               same text appears at the start of multiple requests.
+                #
+                #  Message 2 — dynamic sources (changes every request based on retrieved
+                #               chunks). Kept separate so message 1 remains a stable,
+                #               cacheable prefix.
+                instructions = self._jinja_env.get_template("system.jinja2").render()
+
+                if budget.sources:
+                    sources_lines = "\n\n".join(
+                        f"[{i + 1}]: {r.llm_content}"
+                        for i, r in enumerate(budget.sources)
+                    )
+                    sources_message = f"SOURCES:\n{sources_lines}"
+                else:
+                    sources_message = "SOURCES:\n(No relevant sources were retrieved.)"
+
+                openai_messages = [
+                    {"role": "system", "content": instructions},
+                    {"role": "system", "content": sources_message},
+                ]
+                openai_messages += [
+                    {"role": m.role, "content": m.content}
+                    for m in budget.history + current_messages
+                ]
+
                 stream = await self._openai.chat.completions.create(
                     model=self._settings.azure_openai_chat_deployment,
-                    messages=[
-                        {"role": "system", "content": welcome_prompt},
-                        {"role": "user", "content": user_message},
-                    ],
-                    temperature=0.7,
+                    messages=openai_messages,
+                    temperature=overrides.temperature,
                     stream=True,
+                    # Request token usage in the final stream chunk for App Insights tracking
+                    stream_options={"include_usage": True},
                 )
+
                 full_response = ""
+                prompt_tokens = 0
+                completion_tokens = 0
+                total_tokens = 0
+
                 async for chunk in stream:
                     if chunk.choices and chunk.choices[0].delta.content:
                         delta = chunk.choices[0].delta.content
                         full_response += delta
                         yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
-                if self._session_id and self._conversation_store and self._settings.use_chat_history_cosmos:
+
+                    # The final stream chunk carries usage stats (requires stream_options include_usage)
+                    if chunk.usage:
+                        prompt_tokens = chunk.usage.prompt_tokens
+                        completion_tokens = chunk.usage.completion_tokens
+                        total_tokens = chunk.usage.total_tokens
+
+                # --- Step 7: Output safety check (post-stream audit) ---
+                # Design decision: this check runs AFTER streaming completes, not during.
+                #
+                # Three-layer defence makes this safe:
+                #   1. Azure OpenAI built-in content filters — reject harmful tokens at
+                #      the model level BEFORE they reach our code.
+                #   2. Input safety gate (Step 3 above) — blocks harmful user messages
+                #      before retrieval, preventing most adversarial prompts.
+                #   3. This output audit — catches edge cases the first two layers miss.
+                #
+                # Buffering the full response before streaming would eliminate brief
+                # exposure but degrades UX (no token-by-token animation, perceived
+                # latency spikes on long answers). Microsoft's own RAG samples
+                # use the same post-stream pattern.
+                # If flagged, we emit an error chunk and stop — citations and usage
+                # are not emitted so the frontend treats the response as failed.
+                if self._settings.use_content_safety and self._content_safety_client and full_response:
+                    from core.content_safety import check_text
+                    safety = await check_text(
+                        client=self._content_safety_client,
+                        text=full_response,
+                        block_threshold=self._settings.content_safety_block_threshold,
+                        fail_open=self._settings.content_safety_fail_open,
+                    )
+                    if not safety.is_safe:
+                        yield ErrorStreamChunk(
+                            message="Response blocked by content safety policy. Please rephrase your question."
+                        ).model_dump_json() + "\n"
+                        return
+
+                # --- Step 8: Emit citations with relevance scores ---
+                # The semantic reranker returns scores in 0–4 range. We normalise to 0–100%
+                # so users can see at a glance which sources were most directly relevant.
+                # If no reranker score exists (text-only search), relevance_pct = 0.
+                citations = [
+                    Citation(
+                        id=r.id,
+                        title=r.title,
+                        # Route through /content proxy — blob storage has public access
+                        # disabled, so direct blob URLs return PublicAccessNotPermitted.
+                        # The /content endpoint uses managed identity and respects auth.
+                        url=f"/content/{r.title}",
+                        snippet=r.content[:300],
+                        relevance_pct=(
+                            round((r.reranker_score / _MAX_RERANKER_SCORE) * 100)
+                            if r.reranker_score is not None
+                            else 0
+                        ),
+                    )
+                    for r in search_results
+                ]
+                yield CitationsStreamChunk(citations=citations).model_dump_json() + "\n"
+
+                # --- Step 8b: Store in semantic cache ---
+                # Runs after citations are built so we can serialise them.
+                # Only stored when the response passed the output safety check above.
+                if self._should_cache and query_embedding is not None and full_response:
+                    await self._semantic_cache.store(  # type: ignore[union-attr]
+                        question=user_message,
+                        question_embedding=query_embedding,
+                        response_text=full_response,
+                        citations_json=json.dumps([c.model_dump() for c in citations]),
+                    )
+
+                # --- Step 9: Calculate cost and emit usage chunk ---
+                estimated_cost = (
+                    (prompt_tokens / 1_000_000) * _PROMPT_TOKEN_COST_PER_M
+                    + (completion_tokens / 1_000_000) * _COMPLETION_TOKEN_COST_PER_M
+                )
+
+                usage_chunk = UsageStreamChunk(
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                    estimated_cost_usd=round(estimated_cost, 6),
+                    chunks_retrieved=len(search_results),
+                )
+                yield usage_chunk.model_dump_json() + "\n"
+
+                # --- Step 10: Emit App Insights custom metrics ---
+                attrs = {"model": self._settings.azure_openai_chat_deployment}
+                _metric_prompt_tokens.add(prompt_tokens, attrs)
+                _metric_completion_tokens.add(completion_tokens, attrs)
+                _metric_chunks_retrieved.record(len(search_results))
+                _metric_cost_usd.record(estimated_cost, attrs)
+
+                if search_results:
+                    scored = [r for r in search_results if r.reranker_score is not None]
+                    if scored:
+                        avg_score = sum(r.reranker_score for r in scored) / len(scored)  # type: ignore[operator]
+                        _metric_reranker_score.record(avg_score)
+
+                # Add usage to the active trace span for per-request drill-down in App Insights
+                span.set_attribute("openai.prompt_tokens", prompt_tokens)
+                span.set_attribute("openai.completion_tokens", completion_tokens)
+                span.set_attribute("openai.total_tokens", total_tokens)
+                span.set_attribute("rag.chunks_retrieved", len(search_results))
+                span.set_attribute("rag.estimated_cost_usd", estimated_cost)
+
+                logger.info(
+                    "Request complete — prompt: %d tokens, completion: %d tokens, "
+                    "cost: $%.6f, chunks: %d",
+                    prompt_tokens, completion_tokens, estimated_cost, len(search_results),
+                )
+
+                # --- Step 11: Save turn to Cosmos DB ---
+                if (
+                    self._session_id
+                    and self._conversation_store is not None
+                    and self._settings.use_chat_history_cosmos
+                    and full_response
+                ):
                     await self._conversation_store.save_turn(
-                        self._session_id, user_message, full_response, user_id=self._user_id,
+                        session_id=self._session_id,
+                        user_message=user_message,
+                        assistant_message=full_response,
+                        user_id=self._user_id,
                     )
-                return
+                    logger.debug("Saved turn to Cosmos DB session %s", self._session_id)
 
-            # --- Step 2: Semantic cache lookup ---
-            # Embed the user message once here. The same embedding is reused
-            # for the cache store at the end, avoiding a second API call.
-            query_embedding: list[float] | None = None
-            if self._should_cache:
-                query_embedding = await self._retriever.embed_query(user_message)
-                cached = await self._semantic_cache.lookup(query_embedding)  # type: ignore[union-attr]
-                if cached:
-                    _metric_cache_hit.add(1)  # cache served this request — no GPT call
-                    cached_citations = [Citation(**c) for c in json.loads(cached.citations_json)]
-                    yield DeltaStreamChunk(content=cached.response_text).model_dump_json() + "\n"
-                    yield CitationsStreamChunk(citations=cached_citations).model_dump_json() + "\n"
-                    return
-
-            thoughts: list[ThoughtStep] = []
-
-            # --- Step 3: Query rewriting ---
-            use_rewriting = (
-                overrides.use_query_rewriting
-                if overrides.use_query_rewriting is not None
-                else self._settings.use_query_rewriting
-            )
-            all_messages = history_messages + current_messages
-            if use_rewriting and len(all_messages) > 1:
-                query = await self._query_rewriter.rewrite(all_messages)
-                thoughts.append(ThoughtStep(title="Rewritten search query", description=query))
-            else:
-                query = user_message
-
-            thoughts.append(
-                ThoughtStep(title="Original user question", description=user_message)
-            )
-
-            yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
-
-            # --- Step 3b: HyDE — generate a hypothetical answer for better vector search ---
-            # When use_hyde=true, we embed a fact-neutral hypothetical passage instead of
-            # the raw query. The hypothetical lives in the same embedding space as real
-            # document answers, closing the geometric gap between questions and answers.
-            # The hypothetical is discarded immediately after embedding — it never appears
-            # in the generation prompt or the user-facing response.
-            hyde_embedding: list[float] | None = None
-            if self._settings.use_hyde:
-                import time as _time
-                _hyde_start = _time.monotonic()
-                hyde_text = await self._hyde.generate(query)
-                hyde_embedding = await self._retriever.embed_query(hyde_text)
-                _metric_hyde_latency_ms.record((_time.monotonic() - _hyde_start) * 1000)
-                thoughts.append(ThoughtStep(
-                    title="HyDE hypothetical passage",
-                    description=f"{hyde_text}\n\n(Used only for vector search — discarded before generation)",
-                ))
-                yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
-
-            # --- Step 4: Retrieve ---
-            # Multi-query runs N query variations in parallel and fuses results with RRF,
-            # catching documents that different phrasings reach in embedding space.
-            # HyDE embedding is applied to the original query only — not variations —
-            # to avoid N extra LLM calls per request.
-            if self._settings.use_multi_query:
-                variations = await self._multi_query.generate(query)
-                all_queries = [query] + variations
-                # hyde_embedding is for the original query; variations embed normally
-                query_embeddings = [hyde_embedding] + [None] * len(variations)
-                search_results: list[SearchResult] = await self._retriever.search_multi_query(
-                    queries=all_queries,
-                    overrides=overrides,
-                    user_id=self._user_id,
-                    user_groups=self._user_groups,
-                    query_embeddings=query_embeddings,
-                )
-                thoughts.append(ThoughtStep(
-                    title="Multi-query variations",
-                    description="\n".join(f"• {v}" for v in variations),
-                ))
-                yield ThoughtsStreamChunk(thoughts=thoughts).model_dump_json() + "\n"
-            else:
-                # Single search — BM25 uses real query, vector uses HyDE embedding when available
-                search_results = await self._retriever.search(
-                    query,
-                    overrides,
-                    user_id=self._user_id,
-                    user_groups=self._user_groups,
-                    query_embedding=hyde_embedding,
-                )
-
-            logger.info("Retrieved %d chunks for query: %s", len(search_results), query[:80])
-
-            thoughts_with_sources = thoughts + [
-                ThoughtStep(
-                    title="Retrieved sources",
-                    description=f"{len(search_results)} chunks retrieved from Azure AI Search",
-                )
-            ]
-
-            # --- Step 4b: CRAG relevance gate ---
-            # Checks whether the best-scoring result meets the minimum relevance threshold.
-            # If not, the retrieved documents are too tangential to produce a trustworthy
-            # answer — returning a clear "no relevant info" message prevents hallucination.
-            # Scores are normalised to 0–1 (reranker_score / 4.0 when semantic ranking is on).
-            if self._settings.use_crag and search_results:
-                is_relevant, best_score = evaluate_relevance(
-                    search_results, self._settings.crag_min_score
-                )
-                thoughts_with_sources.append(ThoughtStep(
-                    title="CRAG relevance check",
-                    description=(
-                        f"Best score: {best_score:.2f}/1.0 | "
-                        f"Threshold: {self._settings.crag_min_score} | "
-                        f"{'Passed' if is_relevant else 'Blocked'}"
-                    ),
-                ))
-                yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
-
-                if not is_relevant:
-                    _metric_crag_blocked.add(1)  # track how often the gate fires
-                    no_info_msg = (
-                        "I wasn't able to find relevant information about this topic "
-                        "in the available documents. The materials I have access to "
-                        "don't appear to cover this subject directly.\n\n"
-                        "Try rephrasing your question, or check whether the relevant "
-                        "documents have been uploaded."
-                    )
-                    yield DeltaStreamChunk(content=no_info_msg).model_dump_json() + "\n"
-                    yield CitationsStreamChunk(citations=[]).model_dump_json() + "\n"
-                    return
-
-            # --- Step 5: Apply context budget ---
-            # Measure the static instructions message alone — its token cost is fixed.
-            # Sources are measured individually inside fit_to_budget so it can drop
-            # the lowest-scored ones when the total would exceed the context limit.
-            system_base = self._jinja_env.get_template("system.jinja2").render()
-            budget = fit_to_budget(
-                system_base=system_base,
-                history=history_messages,
-                current_messages=current_messages,
-                sources=search_results,
-                context_limit=self._settings.chat_context_limit,
-                completion_reserve=self._settings.chat_completion_reserve,
-            )
-
-            if budget.was_trimmed:
-                trim_parts: list[str] = []
-                if budget.sources_dropped:
-                    trim_parts.append(f"{budget.sources_dropped} low-relevance source(s) removed")
-                if budget.history_turns_dropped:
-                    trim_parts.append(f"{budget.history_turns_dropped} oldest turn(s) removed from history")
-                thoughts_with_sources.append(
-                    ThoughtStep(
-                        title="Context budget applied",
-                        description=f"Trimmed to fit {self._settings.chat_context_limit:,}-token limit: {', '.join(trim_parts)}",
-                    )
-                )
-
-            yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"
-
-            # --- Step 6: Build grounded prompt and stream GPT response ---
-            # The system prompt is split into two separate messages:
-            #
-            #  Message 1 — static instructions (always identical across requests)
-            #               Azure OpenAI caches this prefix automatically when the
-            #               same text appears at the start of multiple requests.
-            #
-            #  Message 2 — dynamic sources (changes every request based on retrieved
-            #               chunks). Kept separate so message 1 remains a stable,
-            #               cacheable prefix.
-            instructions = self._jinja_env.get_template("system.jinja2").render()
-
-            if budget.sources:
-                sources_lines = "\n\n".join(
-                    f"[{i + 1}]: {r.llm_content}"
-                    for i, r in enumerate(budget.sources)
-                )
-                sources_message = f"SOURCES:\n{sources_lines}"
-            else:
-                sources_message = "SOURCES:\n(No relevant sources were retrieved.)"
-
-            openai_messages = [
-                {"role": "system", "content": instructions},
-                {"role": "system", "content": sources_message},
-            ]
-            openai_messages += [
-                {"role": m.role, "content": m.content}
-                for m in budget.history + current_messages
-            ]
-
-            stream = await self._openai.chat.completions.create(
-                model=self._settings.azure_openai_chat_deployment,
-                messages=openai_messages,
-                temperature=overrides.temperature,
-                stream=True,
-                # Request token usage in the final stream chunk for App Insights tracking
-                stream_options={"include_usage": True},
-            )
-
-            full_response = ""
-            prompt_tokens = 0
-            completion_tokens = 0
-            total_tokens = 0
-
-            async for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    delta = chunk.choices[0].delta.content
-                    full_response += delta
-                    yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
-
-                # The final stream chunk carries usage stats (requires stream_options include_usage)
-                if chunk.usage:
-                    prompt_tokens = chunk.usage.prompt_tokens
-                    completion_tokens = chunk.usage.completion_tokens
-                    total_tokens = chunk.usage.total_tokens
-
-            # --- Step 7: Output safety check (post-stream audit) ---
-            # Design decision: this check runs AFTER streaming completes, not during.
-            #
-            # Three-layer defence makes this safe:
-            #   1. Azure OpenAI built-in content filters — reject harmful tokens at
-            #      the model level BEFORE they reach our code.
-            #   2. Input safety gate (Step 3 above) — blocks harmful user messages
-            #      before retrieval, preventing most adversarial prompts.
-            #   3. This output audit — catches edge cases the first two layers miss.
-            #
-            # Buffering the full response before streaming would eliminate brief
-            # exposure but degrades UX (no token-by-token animation, perceived
-            # latency spikes on long answers). Microsoft's own RAG samples
-            # use the same post-stream pattern.
-            # If flagged, we emit an error chunk and stop — citations and usage
-            # are not emitted so the frontend treats the response as failed.
-            if self._settings.use_content_safety and self._content_safety_client and full_response:
-                from core.content_safety import check_text
-                safety = await check_text(
-                    client=self._content_safety_client,
-                    text=full_response,
-                    block_threshold=self._settings.content_safety_block_threshold,
-                    fail_open=self._settings.content_safety_fail_open,
-                )
-                if not safety.is_safe:
-                    yield ErrorStreamChunk(
-                        message="Response blocked by content safety policy. Please rephrase your question."
-                    ).model_dump_json() + "\n"
-                    return
-
-            # --- Step 8: Emit citations with relevance scores ---
-            # The semantic reranker returns scores in 0–4 range. We normalise to 0–100%
-            # so users can see at a glance which sources were most directly relevant.
-            # If no reranker score exists (text-only search), relevance_pct = 0.
-            citations = [
-                Citation(
-                    id=r.id,
-                    title=r.title,
-                    # Route through /content proxy — blob storage has public access
-                    # disabled, so direct blob URLs return PublicAccessNotPermitted.
-                    # The /content endpoint uses managed identity and respects auth.
-                    url=f"/content/{r.title}",
-                    snippet=r.content[:300],
-                    relevance_pct=(
-                        round((r.reranker_score / _MAX_RERANKER_SCORE) * 100)
-                        if r.reranker_score is not None
-                        else 0
-                    ),
-                )
-                for r in search_results
-            ]
-            yield CitationsStreamChunk(citations=citations).model_dump_json() + "\n"
-
-            # --- Step 8b: Store in semantic cache ---
-            # Runs after citations are built so we can serialise them.
-            # Only stored when the response passed the output safety check above.
-            if self._should_cache and query_embedding is not None and full_response:
-                await self._semantic_cache.store(  # type: ignore[union-attr]
-                    question=user_message,
-                    question_embedding=query_embedding,
-                    response_text=full_response,
-                    citations_json=json.dumps([c.model_dump() for c in citations]),
-                )
-
-            # --- Step 9: Calculate cost and emit usage chunk ---
-            estimated_cost = (
-                (prompt_tokens / 1_000_000) * _PROMPT_TOKEN_COST_PER_M
-                + (completion_tokens / 1_000_000) * _COMPLETION_TOKEN_COST_PER_M
-            )
-
-            usage_chunk = UsageStreamChunk(
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                total_tokens=total_tokens,
-                estimated_cost_usd=round(estimated_cost, 6),
-                chunks_retrieved=len(search_results),
-            )
-            yield usage_chunk.model_dump_json() + "\n"
-
-            # --- Step 10: Emit App Insights custom metrics ---
-            attrs = {"model": self._settings.azure_openai_chat_deployment}
-            _metric_prompt_tokens.add(prompt_tokens, attrs)
-            _metric_completion_tokens.add(completion_tokens, attrs)
-            _metric_chunks_retrieved.record(len(search_results))
-            _metric_cost_usd.record(estimated_cost, attrs)
-
-            if search_results:
-                scored = [r for r in search_results if r.reranker_score is not None]
-                if scored:
-                    avg_score = sum(r.reranker_score for r in scored) / len(scored)  # type: ignore[operator]
-                    _metric_reranker_score.record(avg_score)
-
-            # Add usage to the active trace span for per-request drill-down in App Insights
-            span.set_attribute("openai.prompt_tokens", prompt_tokens)
-            span.set_attribute("openai.completion_tokens", completion_tokens)
-            span.set_attribute("openai.total_tokens", total_tokens)
-            span.set_attribute("rag.chunks_retrieved", len(search_results))
-            span.set_attribute("rag.estimated_cost_usd", estimated_cost)
-
-            logger.info(
-                "Request complete — prompt: %d tokens, completion: %d tokens, "
-                "cost: $%.6f, chunks: %d",
-                prompt_tokens, completion_tokens, estimated_cost, len(search_results),
-            )
-
-            # --- Step 11: Save turn to Cosmos DB ---
-            if (
-                self._session_id
-                and self._conversation_store is not None
-                and self._settings.use_chat_history_cosmos
-                and full_response
-            ):
-                await self._conversation_store.save_turn(
-                    session_id=self._session_id,
-                    user_message=user_message,
-                    assistant_message=full_response,
-                    user_id=self._user_id,
-                )
-                logger.debug("Saved turn to Cosmos DB session %s", self._session_id)
-
-        except Exception as exc:
-            # Count failures by type so operators can alert on specific error spikes
-            # (e.g. rate limits, token overflow, Azure service errors).
-            _metric_request_failed.add(1, {"error_type": type(exc).__name__})
-            yield ErrorStreamChunk(message=str(exc)).model_dump_json() + "\n"
+            except Exception as exc:
+                # Count failures by type so operators can alert on specific error spikes
+                # (e.g. rate limits, token overflow, Azure service errors).
+                _metric_request_failed.add(1, {"error_type": type(exc).__name__})
+                yield ErrorStreamChunk(message=str(exc)).model_dump_json() + "\n"

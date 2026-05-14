@@ -93,3 +93,21 @@ variable "container_memory" {
   type    = string
   default = "1Gi"
 }
+
+variable "container_min_replicas" {
+  type        = number
+  default     = 1
+  description = "Minimum Container App replicas. 1 keeps a warm instance to avoid cold start latency."
+}
+
+variable "container_max_replicas" {
+  type        = number
+  default     = 5
+  description = "Maximum Container App replicas. Caps horizontal scale-out spend. Raise for high-traffic prod."
+}
+
+variable "scale_concurrent_requests" {
+  type        = number
+  default     = 10
+  description = "Concurrent HTTP requests per replica before a new replica is added. Tune based on average request latency."
+}

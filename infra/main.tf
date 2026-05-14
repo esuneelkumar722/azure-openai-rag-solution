@@ -150,6 +150,9 @@ module "container_apps" {
   container_registry_id      = module.container_registry.registry_id
   container_cpu              = var.container_cpu
   container_memory           = var.container_memory
+  container_min_replicas     = var.container_min_replicas
+  container_max_replicas     = var.container_max_replicas
+  scale_concurrent_requests  = var.scale_concurrent_requests
   app_env_vars               = local.app_env_vars
   resource_group_id          = azurerm_resource_group.main.id
   # try() returns "" when module.redis has count=0 (flag off) — triggers MemoryStorage fallback.

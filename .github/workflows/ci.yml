@@ -120,6 +120,9 @@ jobs:
       - name: Lint with ruff
         run: ruff check app/backend tests
 
+      - name: Type check with mypy
+        run: mypy app/backend
+
       - name: Unit tests
         run: pytest tests/unit --tb=short -q
 
@@ -150,6 +153,10 @@ jobs:
       - name: TypeScript type check
         working-directory: app/frontend
         run: npx tsc --noEmit
+
+      - name: Unit tests
+        working-directory: app/frontend
+        run: npm test
 
       - name: Build
         working-directory: app/frontend
@@ -387,6 +394,27 @@ jobs:
           tags: |
             ${{ needs.terraform.outputs.acr_registry }}/ingestion-job:latest
             ${{ needs.terraform.outputs.acr_registry }}/ingestion-job:${{ github.sha }}
+
+      # Scan the freshly pushed images for OS and library vulnerabilities.
+      # Fails the pipeline on CRITICAL or HIGH findings so vulnerable images
+      # are never deployed. Trivy pulls from ACR using the active OIDC session.
+      - name: Scan backend image for vulnerabilities
+        uses: aquasecurity/trivy-action@0.31.0
+        with:
+          image-ref: ${{ needs.terraform.outputs.acr_registry }}/backend:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+
+      - name: Scan ingestion job image for vulnerabilities
+        uses: aquasecurity/trivy-action@0.31.0
+        with:
+          image-ref: ${{ needs.terraform.outputs.acr_registry }}/ingestion-job:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
 
   # ── Job 5: Deploy to Azure Container Apps ─────────────────────────────────
   deploy:
