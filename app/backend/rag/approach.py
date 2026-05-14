@@ -232,7 +232,7 @@ class RAGApproach:
                         yield DeltaStreamChunk(content=delta).model_dump_json() + "\n"
                 if self._session_id and self._conversation_store and self._settings.use_chat_history_cosmos:
                     await self._conversation_store.save_turn(
-                        self._session_id, user_message, full_response
+                        self._session_id, user_message, full_response, user_id=self._user_id,
                     )
                 return
 
@@ -563,6 +563,7 @@ class RAGApproach:
                     session_id=self._session_id,
                     user_message=user_message,
                     assistant_message=full_response,
+                    user_id=self._user_id,
                 )
                 logger.debug("Saved turn to Cosmos DB session %s", self._session_id)
 

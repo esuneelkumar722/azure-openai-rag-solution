@@ -463,6 +463,31 @@ If you have subscriptions across multiple tenants, ensure you are in the correct
 
 ---
 
+### 403 on content, history, or feedback endpoints
+
+**Symptom:** Requests to `/v1/content/{filename}`, `/v1/history/{session_id}`, or `/v1/feedback/{session_id}` return 403 Forbidden.
+
+**Cause:** Ownership/ACL enforcement is active. Three possible scenarios:
+
+1. **Content endpoint:** `ENFORCE_ACCESS_CONTROL=true` and the requesting user does not own the document, is not in an allowed group, and the document is not shared. The endpoint queries the search index for matching chunks before serving the blob.
+2. **History endpoints:** `USE_AUTHENTICATION=true` and the session was created by a different user. The first turn's `user_id` establishes ownership.
+3. **Feedback endpoint:** `USE_AUTHENTICATION=true` — the endpoint filters results to only the current user's feedback records (no 403, but other users' records are omitted).
+
+**Diagnosis:**
+```bash
+# Check who owns a search document (content ACL)
+az search query --service-name $SEARCH_SERVICE --index-name $INDEX \
+  --query-string "*" --filter "title eq 'my_file.pdf'" --select "id,user_id,groups" --top 1
+
+# Check who owns a Cosmos conversation (history ownership)
+az cosmosdb sql query --account-name $COSMOS --database-name $DB --container-name $CONTAINER \
+  -q "SELECT TOP 1 c.user_id FROM c WHERE c.session_id = 'my-session-id' ORDER BY c.timestamp ASC"
+```
+
+**Fix:** Ensure the document/session belongs to the requesting user, or that the document is shared (`user_id=""`, `groups=[]`).
+
+---
+
 ### "No changes" after uploading a document
 
 **Symptom:** You upload a document via `prepdocs.py` or `POST /upload`, but questions about its content return no results.

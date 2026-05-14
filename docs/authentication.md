@@ -230,6 +230,30 @@ Bob (oid="xyz", groups=[]):
   ✗ finance_data.pdf         (not in finance group)
 ```
 
+### Content Endpoint ACL
+
+The content endpoint (`GET /v1/content/{filename}`) serves raw files from Blob Storage. When `ENFORCE_ACCESS_CONTROL=true`, the endpoint queries the search index before serving the file to verify the requesting user has access to at least one chunk of that document:
+
+```python
+# api/content.py — filter mirrors the retriever's ACL logic
+filter_expr = f"title eq '{filename}' and (user_id eq '{user_id}' or user_id eq '' ...)"
+result = await search_client.search("*", filter=filter_expr, select=["id"], top=1)
+```
+
+If no matching chunks are found, the endpoint returns `403 Forbidden`. This prevents users from bypassing search-level ACL by directly requesting blob URLs.
+
+### Conversation Ownership
+
+Each conversation turn stored in Cosmos DB now includes the `user_id` of the caller. The first turn's `user_id` establishes ownership of the session.
+
+When `USE_AUTHENTICATION=true`, all history endpoints (`GET /v1/history/{session_id}`, `GET /v1/history/{session_id}/export`, `DELETE /v1/history/{session_id}`) verify the requesting user matches the session owner before returning data. Returns `403` if the user does not match.
+
+**Backwards compatibility:** Sessions created before `user_id` tracking was added have no owner (empty string). These remain accessible to all authenticated users.
+
+### Feedback Filtering
+
+When authentication is enabled, `GET /v1/feedback/{session_id}` filters results to only include the current user's feedback records. This prevents users from reading each other's ratings by guessing session IDs. Feedback records without a `user_id` (legacy data) are included for backwards compatibility.
+
 ---
 
 ## Setting Up App Registrations

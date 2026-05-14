@@ -41,11 +41,13 @@ class CosmosConversationStore:
         session_id: str,
         user_message: str,
         assistant_message: str,
+        user_id: str = "",
     ) -> None:
         """Appends a conversation turn to the session."""
         item = {
             "id": str(uuid4()),
             "session_id": session_id,
+            "user_id": user_id,
             "turn": {
                 "user": user_message,
                 "assistant": assistant_message,
@@ -80,6 +82,21 @@ class CosmosConversationStore:
             messages.append(Message(role="user", content=turn["turn"]["user"]))
             messages.append(Message(role="assistant", content=turn["turn"]["assistant"]))
         return messages
+
+    async def get_session_owner(self, session_id: str) -> str | None:
+        """
+        Returns the user_id that owns this session, or None if the session
+        doesn't exist. Items created before the user_id field was added
+        return "" (treated as shared / unowned).
+        """
+        query = (
+            "SELECT TOP 1 c.user_id FROM c "
+            "WHERE c.session_id = @session_id ORDER BY c.timestamp ASC"
+        )
+        params = [{"name": "@session_id", "value": session_id}]
+        async for item in self._container.query_items(query=query, parameters=params):
+            return item.get("user_id", "")
+        return None
 
     async def delete_session(self, session_id: str) -> int:
         """Deletes all turns for a session. Returns the number of items deleted."""

@@ -1,4 +1,5 @@
 import datetime
+import logging
 from typing import Annotated
 
 from core.authentication import UserContext, get_current_user
@@ -8,6 +9,7 @@ from models.chat import Message
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/history")
+logger = logging.getLogger(__name__)
 
 
 class ConversationHistory(BaseModel):
@@ -20,6 +22,23 @@ class DeleteResponse(BaseModel):
     turns_deleted: int
 
 
+async def _verify_session_owner(store: object, session_id: str, user: UserContext, settings: object) -> None:
+    """
+    Ensures the authenticated user owns the requested session.
+    Skipped when authentication is off (user_id is empty).
+    Sessions created before the user_id field was added are treated as unowned (accessible).
+    """
+    if not settings.use_authentication or user.is_anonymous:
+        return
+    owner = await store.get_session_owner(session_id)
+    if owner is None:
+        raise HTTPException(status_code=404, detail=f"No history found for session '{session_id}'")
+    # "" = legacy item without user_id — allow access for backwards compatibility
+    if owner and owner != user.user_id:
+        logger.warning("Ownership denied: user=%s tried to access session=%s (owner=%s)", user.user_id, session_id[:8], owner[:8])
+        raise HTTPException(status_code=403, detail="You do not have access to this conversation.")
+
+
 @router.get("/{session_id}", response_model=ConversationHistory)
 async def get_history(
     request: Request,
@@ -30,6 +49,7 @@ async def get_history(
     if store is None:
         raise HTTPException(status_code=404, detail="Chat history is not enabled.")
 
+    await _verify_session_owner(store, session_id, user, request.app.state.settings)
     messages = await store.get_history(session_id)
     return ConversationHistory(session_id=session_id, messages=messages)
 
@@ -56,6 +76,7 @@ async def export_history(
                    "Export from the browser using the frontend download button.",
         )
 
+    await _verify_session_owner(store, session_id, user, request.app.state.settings)
     messages = await store.get_history(session_id)
     if not messages:
         raise HTTPException(status_code=404, detail=f"No history found for session '{session_id}'")
@@ -78,6 +99,7 @@ async def delete_history(
     if store is None:
         raise HTTPException(status_code=404, detail="Chat history is not enabled.")
 
+    await _verify_session_owner(store, session_id, user, request.app.state.settings)
     deleted = await store.delete_session(session_id)
     return DeleteResponse(session_id=session_id, turns_deleted=deleted)
 

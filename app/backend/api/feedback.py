@@ -59,8 +59,15 @@ async def get_feedback(
     session_id: str,
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> list[dict]:
-    """Returns all feedback records for a session. Useful for evaluation pipelines."""
+    """Returns all feedback records for a session. Filtered by user_id when auth is enabled."""
     store = getattr(request.app.state, "feedback_store", None)
     if store is None:
         raise HTTPException(status_code=503, detail="Feedback store not available.")
-    return await store.get_for_session(session_id)
+
+    # When authentication is on, only return the current user's feedback.
+    # Prevents User A from reading User B's ratings by guessing session IDs.
+    records = await store.get_for_session(session_id)
+    settings = request.app.state.settings
+    if settings.use_authentication and user.user_id:
+        records = [r for r in records if r.get("user_id", "") in ("", user.user_id)]
+    return records

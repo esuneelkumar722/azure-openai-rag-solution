@@ -296,6 +296,8 @@ Returns the file bytes with the correct `Content-Type` header. `Content-Disposit
 
 Returns `404` if the file does not exist in Blob Storage.
 
+Returns `403` if `ENFORCE_ACCESS_CONTROL=true` and the requesting user does not own or have group access to the document. The check queries the search index for at least one chunk belonging to the requested file where the user is the owner, the document is shared, or the user is in an allowed group.
+
 ---
 
 ## Conversation History
@@ -323,6 +325,8 @@ curl http://localhost:8000/v1/history/550e8400-... -H "Authorization: Bearer $TO
 
 Returns `404` when `USE_CHAT_HISTORY_COSMOS=false`.
 
+Returns `403` when `USE_AUTHENTICATION=true` and the session belongs to a different user. Sessions without a `user_id` (created before ownership tracking was added) remain accessible for backwards compatibility.
+
 ---
 
 ### GET /v1/history/{session_id}/export
@@ -338,6 +342,8 @@ curl http://localhost:8000/v1/history/550e8400-.../export \
 ```
 
 **Response:** `Content-Type: text/markdown`, `Content-Disposition: attachment; filename="conversation-550e8400.md"`
+
+Returns `403` when the session belongs to a different user (same ownership rules as `GET /v1/history/{session_id}`).
 
 **Markdown format:**
 ```markdown
@@ -373,9 +379,7 @@ curl -X DELETE http://localhost:8000/v1/history/550e8400-... \
 {"session_id": "550e8400-...", "turns_deleted": 4}
 ```
 
----
-
-## Feedback
+Returns `403` when the session belongs to a different user (same ownership rules as `GET /v1/history/{session_id}`).
 
 ### POST /v1/feedback
 
@@ -406,7 +410,7 @@ curl -X POST http://localhost:8000/v1/feedback \
 
 ### GET /v1/feedback/{session_id}
 
-Retrieve all feedback for a session. Used by evaluation pipelines to compare model scores against user ratings.
+Retrieve all feedback for a session. Used by evaluation pipelines to compare model scores against user ratings. When `USE_AUTHENTICATION=true`, results are filtered to only include the current user's feedback — prevents users from reading each other's ratings by guessing session IDs.
 
 **Handler:** `api/feedback.py`
 

@@ -225,7 +225,11 @@ class UserContext:
     groups: list[str] = []    # Azure AD group IDs
 ```
 
-The `UserContext` flows from the route handler into the RAG pipeline, where it is used to filter search results by document ownership.
+The `UserContext` flows from the route handler into the RAG pipeline, where it is used to filter search results by document ownership. It also drives:
+
+- **Content endpoint ACL** (`api/content.py`) — verifies the user can access a document before serving the blob
+- **History ownership** (`api/history.py`) — verifies the user owns a conversation session before reading, exporting, or deleting it
+- **Feedback filtering** (`api/feedback.py`) — scopes feedback queries to the current user's records
 
 ---
 
