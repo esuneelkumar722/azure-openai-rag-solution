@@ -135,7 +135,7 @@ terraform apply   # creates all Azure resources
 
 Terraform will show you a list of resources it will create and ask for confirmation. Type `yes` and press Enter.
 
-**⏱ This takes 10-15 minutes on first run.** You will see resources being created one by one. This is normal.
+**This takes 10-15 minutes on first run.** You will see resources being created one by one. This is normal.
 
 When complete, you will see outputs like:
 ```

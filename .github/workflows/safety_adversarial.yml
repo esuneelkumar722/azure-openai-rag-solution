@@ -10,6 +10,12 @@ name: Safety — Adversarial Audit
 on:
   workflow_dispatch:
     inputs:
+      environment:
+        description: "Target environment (resolves OIDC + GitHub Variables)"
+        required: true
+        default: "dev"
+        type: choice
+        options: [dev, prod]
       endpoint:
         description: "RAG backend URL to test against"
         required: true
@@ -23,10 +29,16 @@ on:
         required: false
         default: "Medium"
 
+# Required for GitHub OIDC token exchange with Azure
+permissions:
+  id-token: write
+  contents: read
+
 jobs:
   adversarial-audit:
     name: Adversarial safety audit (AI Foundry)
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
 
     steps:
       - uses: actions/checkout@v4
@@ -39,17 +51,20 @@ jobs:
       - name: Install evaluation dependencies
         run: pip install "azure-ai-evaluation>=1.0.0" azure-identity httpx python-dotenv
 
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
       - name: Run adversarial safety evaluation
         env:
           AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
           AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_CHAT_DEPLOYMENT }}
-          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
           AZURE_AI_PROJECT_NAME: ${{ secrets.AZURE_AI_PROJECT_NAME }}
-          # DefaultAzureCredential uses these for service principal auth in CI
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_SP_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_SP_CLIENT_SECRET }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           python evals/safety_evaluate.py \
             --mode adversarial \

@@ -464,7 +464,7 @@ Retrieved 5 chunks:
   → PASSED: proceed to context budget and generation
 ```
 
-The gate result is shown in the "thinking" panel: `"Best score: 0.20/1.0 | Threshold: 0.25 | Blocked ✗"`. This gives users immediate feedback instead of a slow, confusing hallucinated response.
+The gate result is shown in the "thinking" panel: `"Best score: 0.20/1.0 | Threshold: 0.25 | Blocked"`. This gives users immediate feedback instead of a slow, confusing hallucinated response.
 
 **Tuning the threshold:**
 - `CRAG_MIN_SCORE=0.15` — permissive, only blocks near-zero relevance
@@ -717,9 +717,9 @@ The `retrieval_mode` override controls which search methods are active:
 
 | Mode | BM25 | Vector | Best for |
 |------|------|--------|---------|
-| `"hybrid"` (default) | ✓ | ✓ | Most queries — combines strengths of both |
-| `"text"` | ✓ | ✗ | Exact term matching, product codes, specific names |
-| `"vectors"` | ✗ | ✓ | Conceptual questions, paraphrases, semantic meaning |
+| `"hybrid"` (default) | Yes | Yes | Most queries -- combines strengths of both |
+| `"text"` | Yes | No | Exact term matching, product codes, specific names |
+| `"vectors"` | No | Yes | Conceptual questions, paraphrases, semantic meaning |
 
 Change the mode in a specific request:
 ```json

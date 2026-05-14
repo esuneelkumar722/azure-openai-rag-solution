@@ -328,7 +328,7 @@ Manual trigger (Actions → "CI / CD" → Run workflow):
     action:      apply | destroy
 
 Job 1: backend    ──┐
-Job 2: frontend   ──┤ (parallel) lint, tests, type check, build — always run
+Job 2: frontend   ──┤ (parallel) lint, tests, type check, build, pip-audit
                     ↓
 Job 3: terraform     apply → creates/updates all infrastructure
                      destroy → tears everything down
@@ -336,7 +336,8 @@ Job 3: terraform     apply → creates/updates all infrastructure
                     ↓  (skipped on destroy)
 Job 4: build-and-push  OIDC ACR login (no credentials) + Docker build + push
                     ↓  (skipped on destroy)
-Job 5: deploy        az containerapp update using names from terraform outputs
+Job 5: deploy        capture previous image → deploy → smoke test (liveness + readiness)
+                     → automatic rollback if smoke test fails
                     ↓  (skipped on destroy)
 Job 6: safety-gate   post-deploy validation using URL from terraform outputs
 ```
@@ -575,12 +576,15 @@ Before major releases, trigger the full adversarial audit:
 
 ```
 Inputs:
+  environment: dev | prod
   endpoint: https://ca-aoairag-dev....azurecontainerapps.io
   max_scenarios: 50
   threshold: Medium
 ```
 
-The workflow runs `evals/safety_evaluate.py --mode adversarial` using Azure AI Foundry's AdversarialSimulator to generate 50+ AI-crafted attack prompts. Report saved as artifact for 90 days.
+The workflow uses the same OIDC authentication as the main CI pipeline — no service principal client secret needed. `DefaultAzureCredential` picks up the Azure CLI session from `azure/login@v2`.
+
+It runs `evals/safety_evaluate.py --mode adversarial` using Azure AI Foundry's AdversarialSimulator to generate 50+ AI-crafted attack prompts. Report saved as artifact for 90 days.
 
 Requires `use_ai_project=true` in `terraform.tfvars` and the AI Foundry project deployed.
 
@@ -588,7 +592,19 @@ Requires `use_ai_project=true` in `terraform.tfvars` and the AI Foundry project 
 
 ## Rollback Procedure
 
-Every Docker image is tagged with both `:latest` and `:{git-sha}`. If a deployment causes problems:
+### Automatic Rollback (CI Pipeline)
+
+The deploy job captures the current Container App image before deploying the new one. After deployment, a smoke test checks both `/health` (liveness) and `/health/ready` (readiness — verifies Search and Storage are reachable). If either check fails after 5 retries, the pipeline automatically reverts to the previous image:
+
+```
+Deploy new image → Smoke test fails → Roll back to previous image → Job fails
+```
+
+This prevents a broken deployment from staying live. On first deploy (no previous image to roll back to), the job fails with a clear error.
+
+### Manual Rollback
+
+Every Docker image is tagged with both `:latest` and `:{git-sha}`. If a deployment causes problems after the pipeline completes:
 
 ```bash
 # List recent Container App revisions

@@ -126,6 +126,9 @@ jobs:
       - name: Integration tests
         run: pytest tests/integration --tb=short -q
 
+      - name: Dependency vulnerability scan
+        run: pip install pip-audit && pip-audit
+
   # ── Job 2: Frontend quality gate ───────────────────────────────────────────
   frontend:
     name: Frontend — type check + build
@@ -182,7 +185,7 @@ jobs:
           [ -z "${{ vars.AZURE_TENANT_ID }}" ]       && MISSING="${MISSING}\n  - AZURE_TENANT_ID"
           [ -z "${{ vars.AZURE_SUBSCRIPTION_ID }}" ] && MISSING="${MISSING}\n  - AZURE_SUBSCRIPTION_ID"
           if [ -n "$MISSING" ]; then
-            printf "❌ Missing required GitHub Variables (Settings → Variables → Actions):%b\n" "$MISSING"
+            printf "Missing required GitHub Variables (Settings -> Variables -> Actions):%b\n" "$MISSING"
             exit 1
           fi
 
@@ -206,14 +209,14 @@ jobs:
           RG=$(grep 'resource_group_name'  infra/providers.tf | head -1 | sed 's/.*= *"\(.*\)".*/\1/')
           SA=$(grep 'storage_account_name' infra/providers.tf | head -1 | sed 's/.*= *"\(.*\)".*/\1/')
           if ! az storage account show --name "$SA" --resource-group "$RG" --output none 2>/dev/null; then
-            echo "❌ Terraform backend storage account '$SA' not found in resource group '$RG'."
+            echo "Terraform backend storage account '$SA' not found in resource group '$RG'."
             echo ""
             echo "   The backend storage account must be created once by the bootstrap script"
             echo "   before the pipeline can run. Open Azure Cloud Shell (shell.azure.com)"
             echo "   and re-run the bootstrap commands from docs/deployment.md."
             exit 1
           fi
-          echo "✅ Backend storage account '$SA' exists."
+          echo "Backend storage account '$SA' verified."
 
       - name: Terraform init
         working-directory: infra
@@ -259,7 +262,9 @@ jobs:
           TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
           TF_VAR_use_multi_query:                   ${{ vars.TF_USE_MULTI_QUERY                   || 'false' }}
           TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
-        run: terraform apply -refresh-only -auto-approve || true
+          TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
+          TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
+        run: terraform apply -refresh-only -auto-approve
 
       - name: Terraform apply
         if: github.event.inputs.action == 'apply'
@@ -286,6 +291,8 @@ jobs:
           TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
           TF_VAR_use_multi_query:                   ${{ vars.TF_USE_MULTI_QUERY                   || 'false' }}
           TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
+          TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
+          TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
         run: terraform apply -auto-approve
 
       - name: Terraform destroy
@@ -313,6 +320,8 @@ jobs:
           TF_VAR_use_prompt_injection_detection:    ${{ vars.TF_USE_PROMPT_INJECTION_DETECTION    || 'true'  }}
           TF_VAR_use_multi_query:                   ${{ vars.TF_USE_MULTI_QUERY                   || 'false' }}
           TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
+          TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
+          TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
         run: terraform destroy -auto-approve
 
       - name: Capture terraform outputs
@@ -401,6 +410,16 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Capture current image (for rollback)
+        id: pre_deploy
+        run: |
+          CURRENT=$(az containerapp show \
+            --name "${{ needs.terraform.outputs.container_app_name }}" \
+            --resource-group "${{ needs.terraform.outputs.container_app_rg }}" \
+            --query "properties.template.containers[0].image" -o tsv 2>/dev/null || echo "")
+          echo "previous_image=$CURRENT" >> $GITHUB_OUTPUT
+          echo "Previous image: ${CURRENT:-none (first deploy)}"
+
       - name: Deploy backend
         run: |
           az containerapp update \
@@ -416,13 +435,45 @@ jobs:
             --image "${{ needs.terraform.outputs.acr_registry }}/ingestion-job:${{ github.sha }}"
 
       - name: Smoke test
+        id: smoke
+        continue-on-error: true
         run: |
-          sleep 30
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-            "${{ needs.terraform.outputs.app_url }}/health" \
-            --max-time 15 || echo "000")
-          echo "Health: HTTP $STATUS"
-          [ "$STATUS" = "200" ] && echo "Deployment healthy." || exit 1
+          APP_URL="${{ needs.terraform.outputs.app_url }}"
+          for i in 1 2 3 4 5; do
+            echo "Attempt $i: GET $APP_URL/health"
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$APP_URL/health" --max-time 15 || echo "000")
+            echo "  → HTTP $STATUS"
+            [ "$STATUS" = "200" ] && break
+            sleep 15
+          done
+          if [ "$STATUS" != "200" ]; then
+            echo "/health did not return 200 after 5 attempts"
+            exit 1
+          fi
+          READY=$(curl -s -o /dev/null -w "%{http_code}" "$APP_URL/health/ready" --max-time 15 || echo "000")
+          echo "Readiness: HTTP $READY"
+          if [ "$READY" != "200" ]; then
+            echo "/health/ready returned $READY -- dependencies may be unreachable"
+            exit 1
+          fi
+          echo "Deployment healthy -- liveness and readiness probes pass."
+
+      - name: Rollback on failure
+        if: steps.smoke.outcome == 'failure' && steps.pre_deploy.outputs.previous_image != ''
+        run: |
+          echo "Rolling back to previous image: ${{ steps.pre_deploy.outputs.previous_image }}"
+          az containerapp update \
+            --name "${{ needs.terraform.outputs.container_app_name }}" \
+            --resource-group "${{ needs.terraform.outputs.container_app_rg }}" \
+            --image "${{ steps.pre_deploy.outputs.previous_image }}"
+          echo "Rollback complete. Failing the job."
+          exit 1
+
+      - name: Fail if smoke test failed (first deploy, no rollback target)
+        if: steps.smoke.outcome == 'failure' && steps.pre_deploy.outputs.previous_image == ''
+        run: |
+          echo "Smoke test failed on first deploy -- no previous image to roll back to."
+          exit 1
 
   # ── Job 6: Safety gate ─────────────────────────────────────────────────────
   # Runs post-deploy against the live environment.

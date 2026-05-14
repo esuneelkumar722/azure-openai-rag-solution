@@ -345,7 +345,7 @@ class RAGApproach:
                     description=(
                         f"Best score: {best_score:.2f}/1.0 | "
                         f"Threshold: {self._settings.crag_min_score} | "
-                        f"{'Passed ✓' if is_relevant else 'Blocked ✗'}"
+                        f"{'Passed' if is_relevant else 'Blocked'}"
                     ),
                 ))
                 yield ThoughtsStreamChunk(thoughts=thoughts_with_sources).model_dump_json() + "\n"

@@ -167,7 +167,7 @@ export function UploadPanel() {
                     : tokens.colorPaletteRedForeground1,
                 }}
               >
-                {status.kind === "ok" ? `✓ ${t("upload.success")}: ${status.message}` : `⚠ ${status.message}`}
+                {status.kind === "ok" ? `${t("upload.success")}: ${status.message}` : `${status.message}`}
               </Text>
             )}
 

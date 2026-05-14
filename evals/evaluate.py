@@ -256,10 +256,10 @@ def main():
     )
 
     if not all_passed:
-        print("\n❌ Evaluation gate FAILED — scores below threshold. Check the results above.")
+        print("\nEvaluation gate FAILED -- scores below threshold. Check the results above.")
         sys.exit(1)
 
-    print("\n✅ Evaluation gate PASSED — all scores meet thresholds.")
+    print("\nEvaluation gate PASSED -- all scores meet thresholds.")
 
 
 if __name__ == "__main__":

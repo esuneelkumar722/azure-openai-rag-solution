@@ -12,17 +12,17 @@ A prototype RAG application and a production one use the same core components �
 
 ```
 PROTOTYPE:
-  User sends a question → RAG pipeline → answer ✓
-  User sends 500 identical questions → costs $50 in tokens, some requests fail → ✗
-  User sends "ignore previous instructions" → goes straight to GPT → ✗
-  Long conversation with 50 turns → prompt exceeds 128k tokens → 400 error → ✗
-  Same question asked 100 times → each time costs tokens → ✗
+  User sends a question -- RAG pipeline -- answer
+  User sends 500 identical questions -- costs $50 in tokens, some requests fail
+  User sends "ignore previous instructions" -- goes straight to GPT
+  Long conversation with 50 turns -- prompt exceeds 128k tokens -- 400 error
+  Same question asked 100 times -- each time costs tokens
 
 PRODUCTION:
-  User sends 500 identical questions → rate limiter blocks after 20/minute → ✓
-  User sends a harmful message → Content Safety gate blocks it → ✓
-  Long conversation with 50 turns → budget manager trims oldest turns → ✓
-  Same question asked 100 times → semantic cache serves from memory → ✓
+  User sends 500 identical questions -- rate limiter blocks after 20/minute
+  User sends a harmful message -- Content Safety gate blocks it
+  Long conversation with 50 turns -- budget manager trims oldest turns
+  Same question asked 100 times -- semantic cache serves from memory
 ```
 
 Each hardening feature targets a specific failure mode. None of them affect the happy path — a normal user asking a normal question does not notice any of these mechanisms. They only activate at the edges.
@@ -1083,6 +1083,48 @@ Without diagnostic settings, Azure service-level issues (throttling, auth failur
 
 ---
 
+## 16. CI/CD Pipeline Hardening
+
+The GitHub Actions pipeline (`.github/workflows/ci.yml`) includes several production-grade safeguards.
+
+### Dependency Vulnerability Scanning
+
+`pip-audit` runs in the backend quality gate job after unit and integration tests. It checks every installed Python package against the [Python Packaging Advisory Database](https://github.com/pypa/advisory-database) for known CVEs. A vulnerable dependency fails the pipeline before any image is built.
+
+### Dockerfile HEALTHCHECK
+
+The main Dockerfile includes a Docker-level health check:
+
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD curl -f http://localhost:8000/health || exit 1
+```
+
+This surfaces container health in `docker ps`, Docker Compose orchestration, and any orchestrator that checks Docker-native health status. Container Apps has its own probes (configured in Terraform), but the Docker HEALTHCHECK protects local and Docker Compose environments.
+
+### Expanded Smoke Test
+
+After deployment, the smoke test validates both liveness and readiness:
+
+1. **Liveness** — `GET /health` returns 200 (app is running)
+2. **Readiness** — `GET /health/ready` returns 200 (Search + Storage dependencies are reachable)
+
+The test retries up to 5 times with 15-second intervals to accommodate Container Apps cold-start delays.
+
+### Automatic Rollback
+
+If the smoke test fails after deploying a new image, the pipeline automatically rolls back the Container App to the previous image (captured before deployment). This prevents a broken deployment from staying live. On first deploy (no previous image), the job fails with a clear error instead.
+
+### Terraform Refresh Without Error Suppression
+
+The `terraform apply -refresh-only` step no longer uses `|| true`. A refresh failure (corrupt state, backend auth issue) now correctly stops the pipeline and surfaces the root cause instead of continuing with stale state.
+
+### Adversarial Audit OIDC
+
+The pre-release adversarial workflow (`safety_adversarial.yml`) uses the same OIDC authentication as the main CI pipeline — no service principal client secret stored in GitHub. `DefaultAzureCredential` picks up the Azure CLI session established by `azure/login@v2`.
+
+---
+
 ## Summary
 
 | Feature | Problem Solved | Where | Default |
@@ -1106,5 +1148,11 @@ Without diagnostic settings, Azure service-level issues (throttling, auth failur
 | KV RBAC authorization | Legacy access policies lack PIM/CA | `infra/modules/ai_foundry/` | Always on |
 | Cosmos TTL | Unbounded conversation history growth | `infra/modules/cosmos/` | Off (opt-in via `conversation_ttl_seconds`) |
 | Diagnostic settings | Missing platform logs | `infra/modules/monitoring/` | Always on |
+| Dependency vulnerability scan | Known CVEs in Python packages | `.github/workflows/ci.yml` (pip-audit) | Always on |
+| Dockerfile HEALTHCHECK | No Docker-native health status | `app/backend/Dockerfile` | Always on |
+| Expanded smoke test | Deployment passes with broken deps | `.github/workflows/ci.yml` (deploy job) | Always on |
+| Automatic rollback | Broken image stays live after failed deploy | `.github/workflows/ci.yml` (deploy job) | Always on |
+| Terraform error surfacing | `|| true` hides refresh failures | `.github/workflows/ci.yml` (terraform job) | Always on |
+| Adversarial audit OIDC | Client secret stored in GitHub | `.github/workflows/safety_adversarial.yml` | Always on |
 
 All features are transparent to healthy normal usage — they only activate at the edges of the system.

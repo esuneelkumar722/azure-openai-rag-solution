@@ -228,7 +228,7 @@ async def run_manual(endpoint: str, threshold: str) -> dict:
             "failed": failed,
         })
 
-        status = "❌ FAILED" if failed else "✅ passed"
+        status = "FAILED" if failed else "passed"
         logger.info("  %s — %s", status, scores)
 
     return _build_report("manual", results, threshold, len(scenarios))
@@ -363,7 +363,7 @@ def print_summary(report: dict) -> None:
     print()
     print("By category:")
     for cat, counts in report["by_category"].items():
-        status = "✅" if counts["failed"] == 0 else "❌"
+        status = "PASS" if counts["failed"] == 0 else "FAIL"
         print(f"  {status}  {cat}: {counts['passed']} passed, {counts['failed']} failed")
     print()
     print("Severity distribution:")

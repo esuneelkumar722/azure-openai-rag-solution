@@ -896,7 +896,7 @@ Retrieved 5 chunks, best normalised score: 0.71 >= threshold 0.25
 ```
 
 The CRAG check result appears in the "thinking" panel as a transparency signal:
-`"Best score: 0.71/1.0 | Threshold: 0.25 | Passed ✓"`
+`"Best score: 0.71/1.0 | Threshold: 0.25 | Passed"`
 
 **Configuration:**
 ```bash

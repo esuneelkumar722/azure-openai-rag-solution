@@ -218,16 +218,16 @@ Documents in the index:
   finance_data.pdf        user_id=""     groups=["finance-group-id"]
 
 Alice (oid="abc", groups=["hr-group-id"]):
-  ✓ employee_handbook.pdf   (shared)
-  ✓ hr_policies.pdf          (her group)
-  ✓ alice_report.pdf         (her own)
-  ✗ finance_data.pdf         (not in finance group)
+  employee_handbook.pdf   (shared)
+  hr_policies.pdf          (her group)
+  alice_report.pdf         (her own)
+  finance_data.pdf         (not in finance group -- denied)
 
 Bob (oid="xyz", groups=[]):
-  ✓ employee_handbook.pdf   (shared)
-  ✗ hr_policies.pdf          (not in hr group)
-  ✗ alice_report.pdf         (alice's private document)
-  ✗ finance_data.pdf         (not in finance group)
+  employee_handbook.pdf   (shared)
+  hr_policies.pdf          (not in hr group -- denied)
+  alice_report.pdf         (alice's private document -- denied)
+  finance_data.pdf         (not in finance group -- denied)
 ```
 
 ### Content Endpoint ACL
@@ -367,10 +367,10 @@ az account show --query tenantId -o tsv
 ```
 
 The backend validates tokens with these checks:
-1. Signature verified against Entra ID's JWKS keys ✓
-2. `audience` claim must equal `azure_server_app_id` ✓
-3. Token must not be expired ✓
-4. `oid` claim must be present ✓
+1. Signature verified against Entra ID's JWKS keys
+2. `audience` claim must equal `azure_server_app_id`
+3. Token must not be expired
+4. `oid` claim must be present
 
 If any check fails, the backend returns HTTP 401. Common causes:
 - Frontend configured with wrong `azure_server_app_id` in the scope (`api://wrong-id/access_as_user`)
