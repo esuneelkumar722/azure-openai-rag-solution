@@ -103,7 +103,8 @@ infra/
     ├── monitoring/             Log Analytics + Application Insights
     ├── speech/                 Azure Speech Service (optional — use_speech_output_azure)
     ├── cosmos/                 Cosmos DB (optional — use_chat_history_cosmos)
-    └── ai_foundry/             AI Foundry Hub + Project (optional — use_ai_project)
+    ├── ai_foundry/             AI Foundry Hub + Project (optional — use_ai_project)
+    └── network/                VNet + Private Endpoints (optional — use_private_endpoints)
 ```
 
 ### How `locals-app-env.tf` Works
@@ -173,10 +174,12 @@ EOF
 Optional: enable additional services from the start:
 ```hcl
 # terraform.tfvars — optional additions
-use_chat_history_cosmos     = true   # server-side conversation history
-use_ai_project              = true   # AI Foundry for adversarial evaluation
-use_speech_output_azure     = true   # Azure Neural TTS
-environment                 = "prod" # disables /docs and /openapi.json (default: "dev")
+use_chat_history_cosmos     = true      # server-side conversation history
+use_ai_project              = true      # AI Foundry for adversarial evaluation
+use_speech_output_azure     = true      # Azure Neural TTS
+environment                 = "prod"    # disables /docs, upgrades Storage to ZRS, ACR to Standard, enables KV purge protection
+use_private_endpoints       = true      # VNet + private endpoints for OpenAI, Search, Storage
+conversation_ttl_seconds    = 7776000   # 90-day auto-expiry for Cosmos conversation history
 ```
 
 ### Step 3: Deploy Infrastructure
@@ -205,6 +208,9 @@ Terraform shows a list of resources and asks for confirmation. Type `yes`.
 - Azure Application Insights
 - All RBAC role assignments (managed identity + your user account)
 - Event Grid subscription (BlobCreated → Storage Queue)
+- Diagnostic settings (OpenAI, Search, Storage → Log Analytics)
+- *(optional)* VNet + 3 private endpoints (when `use_private_endpoints = true`)
+- *(optional)* Cosmos DB conversation TTL (when `conversation_ttl_seconds` is set)
 
 **Time:** 10-15 minutes on first run.
 

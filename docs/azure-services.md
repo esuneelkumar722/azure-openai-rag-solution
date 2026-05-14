@@ -520,6 +520,8 @@ Optional services (marked *):
   Content Understanding    → figure descriptions
   Speech Service           → text-to-speech
   AI Foundry               → adversarial safety evaluation
+  VNet + Private Endpoints → network isolation for OpenAI, Search, Storage
+  Diagnostic Settings      → platform logs from OpenAI, Search, Storage → Log Analytics
 ```
 
 ---
@@ -538,6 +540,15 @@ Optional services (marked *):
 | Container Apps (usage-based) | ~$1-5 |
 | Log Analytics | ~$0 (< 5 GB/month free) |
 | **Total** | **~$256/month** |
+
+### Production Additions (opt-in)
+
+| Service | Cost |
+|---------|------|
+| Private Endpoints (3×) | ~$21/month |
+| Storage ZRS (vs LRS) | ~$0 additional (same tier) |
+| Container Registry Standard (vs Basic) | ~$15 additional |
+| Diagnostic Settings | Log Analytics ingestion costs (volume-dependent) |
 
 ### With optional features
 

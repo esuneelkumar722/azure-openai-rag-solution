@@ -13,26 +13,27 @@ resource "azurerm_key_vault" "ai_foundry" {
   tenant_id                  = data.azurerm_client_config.current.tenant_id
   sku_name                   = "standard"
   soft_delete_retention_days = 7
-  purge_protection_enabled   = false
+  # Purge protection prevents permanent deletion of the vault and its contents
+  # during the soft-delete retention window. Required for production compliance.
+  purge_protection_enabled   = var.environment == "prod"
+  # RBAC authorization replaces legacy vault access policies with Azure IAM roles,
+  # enabling Conditional Access, PIM, and consistent auditing across all resources.
+  enable_rbac_authorization  = true
   tags                       = var.tags
 }
 
-resource "azurerm_key_vault_access_policy" "deployer" {
-  key_vault_id = azurerm_key_vault.ai_foundry.id
-  tenant_id    = data.azurerm_client_config.current.tenant_id
-  object_id    = var.user_object_id != "" ? var.user_object_id : data.azurerm_client_config.current.object_id
-
-  key_permissions    = ["Get", "List", "Create", "Delete", "Purge", "Recover"]
-  secret_permissions = ["Get", "List", "Set", "Delete", "Purge", "Recover"]
+# RBAC role assignments replace legacy vault access policies.
+# "Key Vault Administrator" for the deployer, "Key Vault Secrets User" for the managed identity.
+resource "azurerm_role_assignment" "kv_deployer" {
+  scope                = azurerm_key_vault.ai_foundry.id
+  role_definition_name = "Key Vault Administrator"
+  principal_id         = var.user_object_id != "" ? var.user_object_id : data.azurerm_client_config.current.object_id
 }
 
-resource "azurerm_key_vault_access_policy" "managed_identity" {
-  key_vault_id = azurerm_key_vault.ai_foundry.id
-  tenant_id    = data.azurerm_client_config.current.tenant_id
-  object_id    = var.managed_identity_principal_id
-
-  key_permissions    = ["Get", "List"]
-  secret_permissions = ["Get", "List"]
+resource "azurerm_role_assignment" "kv_managed_identity" {
+  scope                = azurerm_key_vault.ai_foundry.id
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = var.managed_identity_principal_id
 }
 
 # ─────────────────────────────────────────────────────────────────────────────

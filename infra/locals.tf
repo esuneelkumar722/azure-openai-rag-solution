@@ -26,6 +26,8 @@ locals {
     content_safety        = "csafe-${var.project_name}-${var.environment}-${local.token}"
     # Redis names: alphanumeric + hyphens, max 63 chars, globally unique
     redis                 = "redis-${var.project_name}-${var.environment}-${local.token}"
+    # VNet name (only used when use_private_endpoints = true)
+    vnet                  = "vnet-${var.project_name}-${var.environment}"
   }
 
   tags = {

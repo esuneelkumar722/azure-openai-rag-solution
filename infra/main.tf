@@ -24,6 +24,11 @@ module "monitoring" {
   app_insights_name        = local.names.app_insights
   use_application_insights = var.use_application_insights
   tags                     = local.tags
+
+  # Diagnostic settings — ship platform logs from core services to Log Analytics
+  openai_account_id       = module.openai.account_id
+  search_service_id       = module.search.search_service_id
+  storage_account_blob_id = "${module.storage.storage_account_id}/blobServices/default"
 }
 
 module "storage" {
@@ -34,6 +39,7 @@ module "storage" {
   storage_account_name     = local.names.storage
   documents_container_name = "documents"
   images_container_name    = "document-images"
+  replication_type         = var.environment == "prod" ? "ZRS" : "LRS"
   tags                     = local.tags
 }
 
@@ -100,6 +106,7 @@ module "container_registry" {
   resource_group_name = azurerm_resource_group.main.name
   location            = var.location
   registry_name       = local.names.container_registry
+  sku                 = var.environment == "prod" ? "Standard" : "Basic"
   tags                = local.tags
 }
 
@@ -112,6 +119,21 @@ module "redis" {
   resource_group_name = azurerm_resource_group.main.name
   location            = var.location
   redis_name          = local.names.redis
+  tags                = local.tags
+}
+
+# Virtual Network + Private Endpoints — provisioned only when use_private_endpoints = true.
+# Isolates PaaS services (OpenAI, Search, Storage) from the public internet.
+module "network" {
+  count  = var.use_private_endpoints ? 1 : 0
+  source = "./modules/network"
+
+  resource_group_name = azurerm_resource_group.main.name
+  location            = var.location
+  vnet_name           = local.names.vnet
+  openai_account_id   = module.openai.account_id
+  search_service_id   = module.search.search_service_id
+  storage_account_id  = module.storage.storage_account_id
   tags                = local.tags
 }
 
@@ -132,6 +154,8 @@ module "container_apps" {
   resource_group_id          = azurerm_resource_group.main.id
   # try() returns "" when module.redis has count=0 (flag off) — triggers MemoryStorage fallback.
   redis_url                  = try(module.redis[0].tls_connection_string, "")
+  # When VNet is provisioned, Container Apps runs inside the dedicated subnet.
+  infrastructure_subnet_id   = try(module.network[0].container_apps_subnet_id, null)
   tags                       = local.tags
 }
 
@@ -139,12 +163,13 @@ module "cosmos" {
   count  = var.use_chat_history_cosmos ? 1 : 0
   source = "./modules/cosmos"
 
-  resource_group_name = azurerm_resource_group.main.name
-  location            = var.location
-  cosmos_account_name = local.names.cosmos
-  database_name       = "chathistory"
-  container_name      = "conversations"
-  tags                = local.tags
+  resource_group_name      = azurerm_resource_group.main.name
+  location                 = var.location
+  cosmos_account_name      = local.names.cosmos
+  database_name            = "chathistory"
+  container_name           = "conversations"
+  conversation_ttl_seconds = var.conversation_ttl_seconds
+  tags                     = local.tags
 }
 
 # Cosmos DB data-plane RBAC — "Cosmos DB Built-in Data Contributor" is a

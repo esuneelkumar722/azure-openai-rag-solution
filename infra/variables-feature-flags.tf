@@ -42,6 +42,12 @@ variable "use_chat_history_cosmos" {
   description = "When true, also creates the Cosmos DB account and database."
 }
 
+variable "conversation_ttl_seconds" {
+  type        = number
+  default     = -1
+  description = "TTL in seconds for Cosmos conversation items. -1 = no expiry. 7776000 = 90 days."
+}
+
 variable "use_user_upload" {
   type    = bool
   default = false
@@ -222,6 +228,16 @@ variable "use_redis_rate_limit" {
 
     When true: all replicas share one Redis counter per user, making the rate limit
     exact regardless of how many replicas Container Apps spins up.
+  EOT
+}
+
+variable "use_private_endpoints" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Provisions a VNet with private endpoints for OpenAI, AI Search, and Storage.
+    All traffic between Container Apps and PaaS services routes over private IPs,
+    removing public internet exposure. Adds ~$7/month per private endpoint.
   EOT
 }
 

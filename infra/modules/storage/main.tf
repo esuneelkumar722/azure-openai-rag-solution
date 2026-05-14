@@ -3,7 +3,9 @@ resource "azurerm_storage_account" "main" {
   resource_group_name      = var.resource_group_name
   location                 = var.location
   account_tier             = "Standard"
-  account_replication_type = "LRS"
+  # ZRS replicates data across three availability zones in the region,
+  # protecting against single-zone failures without cross-region latency.
+  account_replication_type = var.replication_type
   # Disable public blob access — the app uses managed identity, not SAS URLs
   allow_nested_items_to_be_public = false
   tags                            = var.tags

@@ -1011,6 +1011,78 @@ Adding 0–1 second of random jitter to each retry spreads the requests across t
 
 ---
 
+## 15. Infrastructure Hardening
+
+The Terraform modules include several production-grade configurations that activate based on the `environment` variable or dedicated feature flags.
+
+### Private Endpoints (Network Isolation)
+
+When `use_private_endpoints = true`, a VNet with private endpoints is provisioned for OpenAI, AI Search, and Storage. All traffic between Container Apps and PaaS services routes over private IPs, removing public internet exposure entirely.
+
+```hcl
+# terraform.tfvars
+use_private_endpoints = true
+```
+
+**Architecture:**
+```
+VNet 10.0.0.0/16
+├── snet-container-apps    10.0.0.0/23  (Container Apps Environment)
+└── snet-private-endpoints 10.0.2.0/24  (PE for OpenAI, Search, Storage)
+    ├── pe-openai   → privatelink.openai.azure.com
+    ├── pe-search   → privatelink.search.windows.net
+    └── pe-storage  → privatelink.blob.core.windows.net
+```
+
+Each private endpoint gets a DNS zone linked to the VNet so the existing service hostnames resolve to private IPs — no application code changes needed.
+
+**Cost:** ~$7/month per private endpoint (~$21/month total for the three core services).
+
+### Storage Zone-Redundant Replication
+
+In production (`environment = "prod"`), the storage account is automatically upgraded from LRS (single-zone) to ZRS (zone-redundant). ZRS replicates data synchronously across three availability zones in the region, protecting against single-zone failures.
+
+```hcl
+# Automatic — no configuration needed.
+# environment = "dev"  → LRS (cheaper, single-zone)
+# environment = "prod" → ZRS (zone-redundant, ~same cost)
+```
+
+### Container Registry Standard SKU
+
+In production (`environment = "prod"`), ACR is upgraded from Basic to Standard, enabling webhooks, content trust, and higher throughput. Basic lacks these production features and has lower storage limits.
+
+### Key Vault Purge Protection
+
+In production, Key Vault purge protection is enabled, preventing permanent deletion of the vault and its secrets during the soft-delete retention window. This protects against accidental or malicious destruction of cryptographic material.
+
+### Key Vault RBAC Authorization
+
+The Key Vault uses Azure RBAC instead of legacy vault access policies. This enables Conditional Access, PIM (Privileged Identity Management), and consistent audit trails via Azure IAM — the same authorization model used by all other Azure resources.
+
+### Cosmos DB Conversation TTL
+
+The `conversation_ttl_seconds` variable controls automatic expiry of conversation history items. By default TTL is disabled (`-1`). For production, set a retention period:
+
+```hcl
+# terraform.tfvars
+conversation_ttl_seconds = 7776000  # 90 days
+```
+
+Items older than the TTL are automatically cleaned up by Cosmos DB. This prevents unbounded growth while keeping conversations accessible for evaluation and audit.
+
+### Diagnostic Settings
+
+Platform logs from Azure OpenAI, AI Search, and Storage are automatically shipped to the Log Analytics workspace. This captures:
+
+- **OpenAI:** Audit logs, request/response traces (token usage, latency, model, deployment)
+- **AI Search:** Operation logs (query patterns, indexing activity)
+- **Storage:** Blob read/write/delete operations
+
+Without diagnostic settings, Azure service-level issues (throttling, auth failures, capacity problems) are invisible in the monitoring stack.
+
+---
+
 ## Summary
 
 | Feature | Problem Solved | Where | Default |
@@ -1027,5 +1099,12 @@ Adding 0–1 second of random jitter to each retry spreads the requests across t
 | Message size limits | Token bomb / oversized payloads | `models/chat.py` | 1–32,000 chars per message |
 | Retry jitter | Thundering-herd retries | `ingestion/retry.py` | 0–1s random jitter |
 | Environment-based config | OpenAPI docs exposed in production | `core/config.py`, `app.py` | `dev` (docs visible) |
+| Private endpoints | Public internet exposure for PaaS | `infra/modules/network/` | Off (opt-in via `use_private_endpoints`) |
+| Storage ZRS | Single-zone data loss risk | `infra/modules/storage/` | LRS in dev, ZRS in prod |
+| ACR Standard | Limited registry features | `infra/modules/container_registry/` | Basic in dev, Standard in prod |
+| KV purge protection | Accidental vault/secret deletion | `infra/modules/ai_foundry/` | Off in dev, on in prod |
+| KV RBAC authorization | Legacy access policies lack PIM/CA | `infra/modules/ai_foundry/` | Always on |
+| Cosmos TTL | Unbounded conversation history growth | `infra/modules/cosmos/` | Off (opt-in via `conversation_ttl_seconds`) |
+| Diagnostic settings | Missing platform logs | `infra/modules/monitoring/` | Always on |
 
 All features are transparent to healthy normal usage — they only activate at the edges of the system.

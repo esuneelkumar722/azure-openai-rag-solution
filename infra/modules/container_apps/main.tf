@@ -49,11 +49,15 @@ resource "azurerm_role_assignment" "mi_contributor" {
 }
 
 resource "azurerm_container_app_environment" "main" {
-  name                       = var.environment_name
-  location                   = var.location
-  resource_group_name        = var.resource_group_name
-  log_analytics_workspace_id = var.log_analytics_workspace_id
-  tags                       = var.tags
+  name                           = var.environment_name
+  location                       = var.location
+  resource_group_name            = var.resource_group_name
+  log_analytics_workspace_id     = var.log_analytics_workspace_id
+  # When a VNet is provisioned, the environment runs inside the Container Apps subnet.
+  # null = default Azure-managed networking (no VNet).
+  infrastructure_subnet_id       = var.infrastructure_subnet_id
+  internal_load_balancer_enabled = var.infrastructure_subnet_id != null ? true : false
+  tags                           = var.tags
 }
 
 resource "azurerm_container_app" "backend" {

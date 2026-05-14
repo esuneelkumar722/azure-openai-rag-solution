@@ -35,3 +35,9 @@ variable "redis_url" {
     When empty (default), the app falls back to per-process MemoryStorage.
   EOT
 }
+
+variable "infrastructure_subnet_id" {
+  type        = string
+  default     = null
+  description = "Subnet ID for the Container Apps Environment. null = Azure-managed networking."
+}
