@@ -383,6 +383,22 @@ build-backend = "setuptools.build_meta"
 
 ## Runtime Issues
 
+### Sign-in succeeds at AAD but the app still shows "Sign in"
+
+**Symptom:** Clicking "Sign in" redirects to Entra ID, the user completes login (and MFA if required), and the browser returns to the app — but the header still shows the unauthenticated "Sign in" button and authenticated API calls behave as if no token is available. The URL bar may briefly contain a hash fragment like `#code=...&state=...` before the SPA's React render strips it.
+
+**Cause:** MSAL.js never finished the authorization-code exchange because `pca.handleRedirectPromise()` was not called during bootstrap. Without it, the access and refresh tokens are never persisted to sessionStorage and no account is attached to the `PublicClientApplication`, so `getAllAccounts()` returns empty and the token provider returns `null`.
+
+**Fix:** `App.tsx` calls `await pca.handleRedirectPromise()` immediately after `pca.initialize()` and promotes the returned account (or the first cached account) to the active one. If you customise the bootstrap, keep this call — it is mandatory for the redirect flow.
+
+### Authenticated API calls intermittently return 401 after long idle periods
+
+**Symptom:** A user signed in earlier in the day comes back to the tab and the next chat request fails with HTTP 401. Refreshing recovers but is jarring.
+
+**Cause:** The MSAL refresh token expired or Conditional Access started requiring a new interactive challenge (e.g. MFA step-up). `acquireTokenSilent` throws `InteractionRequiredAuthError`, and an earlier version of the token provider silently swallowed the error and returned `null`.
+
+**Fix:** The token provider now catches `InteractionRequiredAuthError` specifically and calls `pca.acquireTokenRedirect(...)`, taking the user through a fresh interactive sign-in so the session self-heals.
+
 ### Backend startup takes 30-45 seconds locally
 
 **Symptom:** After running `python main.py`, `Application startup complete` does not appear for 30-45 seconds.

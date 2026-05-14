@@ -4,6 +4,7 @@ import {
   loadSession,
   saveSession,
   deleteSession,
+  clearAllSessions,
   newSessionId,
 } from "./sessionHistory";
 import type { ChatMessage } from "../api/models";
@@ -137,6 +138,22 @@ describe("sessionHistory", () => {
       saveSession("s1", [makeMessage("user", "one")]);
       deleteSession("nonexistent");
       expect(loadSessions()).toHaveLength(1);
+    });
+  });
+
+  describe("clearAllSessions", () => {
+    it("removes every stored session", () => {
+      saveSession("s1", [makeMessage("user", "one")]);
+      saveSession("s2", [makeMessage("user", "two")]);
+      expect(loadSessions()).toHaveLength(2);
+
+      clearAllSessions();
+      expect(loadSessions()).toEqual([]);
+    });
+
+    it("is a no-op when storage is already empty", () => {
+      expect(() => clearAllSessions()).not.toThrow();
+      expect(loadSessions()).toEqual([]);
     });
   });
 

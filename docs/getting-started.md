@@ -172,7 +172,7 @@ AZURE_OPENAI_CHAT_DEPLOYMENT=gpt-5.1
 AZURE_OPENAI_CHAT_MODEL=gpt-5.1
 AZURE_OPENAI_EMBEDDING_DEPLOYMENT=text-embedding-3-large
 AZURE_OPENAI_EMBEDDING_MODEL=text-embedding-3-large
-AZURE_OPENAI_API_VERSION=2024-12-01-preview
+AZURE_OPENAI_API_VERSION=2024-10-21
 
 # Azure AI Search
 AZURE_SEARCH_ENDPOINT=https://srch-aoairag.search.windows.net  # from terraform output
@@ -197,11 +197,13 @@ AZURE_TENANT_ID=       # Your Entra ID tenant ID — az account show --query ten
 
 **About `AZURE_OPENAI_API_VERSION`:**
 
-This controls which version of the Azure OpenAI REST API the Python SDK uses. The default is `2024-12-01-preview`. You generally do not need to change this unless:
-- Microsoft releases a newer stable API version and you want to adopt it
-- A specific model feature you need only exists in a particular API version
+This controls which version of the Azure OpenAI REST API the Python SDK uses. The default is `2024-10-21`, the current stable GA release. The project pins a GA version rather than a `-preview` release because:
 
-The `2024-12-01-preview` version supports all features used in this project including `stream_options={"include_usage": True}` for token tracking in streaming responses. If you change this and the application behaves unexpectedly (missing token counts, streaming errors), revert to the default.
+- Preview APIs can be retired with 90 days' notice — the Azure AI model inference preview retires on 2026-08-26 — and tying a production deployment to a moving target adds avoidable upgrade work.
+- GA versions have a long support window and are covered by Azure's normal versioning SLAs.
+- Every feature this codebase uses (streaming, `stream_options={"include_usage": True}` for token accounting, structured outputs, function calling) is available in `2024-10-21`.
+
+Move to a preview version only when you specifically need a feature that has not yet shipped to GA, and plan the rollback in advance. If you change this value and the application behaves unexpectedly (missing token counts, streaming errors), revert to `2024-10-21`.
 
 Azure OpenAI API versions follow the format `YYYY-MM-DD` or `YYYY-MM-DD-preview`. Preview versions have new features but may have breaking changes between releases. Stable versions have a longer support window.
 

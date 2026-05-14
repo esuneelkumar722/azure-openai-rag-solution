@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     azure_openai_chat_model: str = "gpt-5.1"
     azure_openai_embedding_deployment: str = "text-embedding-3-large"
     azure_openai_embedding_model: str = "text-embedding-3-large"
-    azure_openai_api_version: str = "2024-12-01-preview"
+    azure_openai_api_version: str = "2024-10-21"
 
     # ----- Azure AI Search -----
     azure_search_endpoint: str

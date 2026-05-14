@@ -3,21 +3,21 @@
 locals {
   app_env_vars = {
     # Azure OpenAI
-    AZURE_OPENAI_ENDPOINT              = module.openai.endpoint
-    AZURE_OPENAI_CHAT_DEPLOYMENT       = var.openai_chat_model
-    AZURE_OPENAI_CHAT_MODEL            = var.openai_chat_model
-    AZURE_OPENAI_EMBEDDING_DEPLOYMENT  = var.openai_embedding_model
-    AZURE_OPENAI_EMBEDDING_MODEL       = var.openai_embedding_model
-    AZURE_OPENAI_API_VERSION           = "2024-12-01-preview"
+    AZURE_OPENAI_ENDPOINT             = module.openai.endpoint
+    AZURE_OPENAI_CHAT_DEPLOYMENT      = var.openai_chat_model
+    AZURE_OPENAI_CHAT_MODEL           = var.openai_chat_model
+    AZURE_OPENAI_EMBEDDING_DEPLOYMENT = var.openai_embedding_model
+    AZURE_OPENAI_EMBEDDING_MODEL      = var.openai_embedding_model
+    AZURE_OPENAI_API_VERSION          = "2024-10-21"
 
     # Azure AI Search
-    AZURE_SEARCH_ENDPOINT    = module.search.endpoint
-    AZURE_SEARCH_INDEX_NAME  = "documents"
+    AZURE_SEARCH_ENDPOINT   = module.search.endpoint
+    AZURE_SEARCH_INDEX_NAME = "documents"
 
     # Azure Blob Storage
-    AZURE_STORAGE_ACCOUNT           = module.storage.storage_account_name
-    AZURE_STORAGE_CONTAINER         = "documents"
-    AZURE_STORAGE_IMAGES_CONTAINER  = "document-images"
+    AZURE_STORAGE_ACCOUNT          = module.storage.storage_account_name
+    AZURE_STORAGE_CONTAINER        = "documents"
+    AZURE_STORAGE_IMAGES_CONTAINER = "document-images"
 
     # Azure Document Intelligence
     AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT = module.document_intelligence.endpoint
@@ -29,22 +29,22 @@ locals {
 
     # Azure AI Content Safety (only meaningful when use_content_safety = true)
     # try() returns "" when the module has count=0 and the output doesn't exist.
-    AZURE_CONTENT_SAFETY_ENDPOINT    = try(module.content_safety[0].endpoint, "")
-    CONTENT_SAFETY_BLOCK_THRESHOLD   = tostring(var.content_safety_block_threshold)
+    AZURE_CONTENT_SAFETY_ENDPOINT  = try(module.content_safety[0].endpoint, "")
+    CONTENT_SAFETY_BLOCK_THRESHOLD = tostring(var.content_safety_block_threshold)
 
     # Azure Application Insights
     APPLICATIONINSIGHTS_CONNECTION_STRING = module.monitoring.app_insights_connection_string
 
     # Cosmos DB (only meaningful when use_chat_history_cosmos = true)
     # try() returns "" when the module has count=0 and the output doesn't exist
-    AZURE_COSMOS_ACCOUNT    = try(module.cosmos[0].cosmos_account_name, "")
-    AZURE_COSMOS_DATABASE   = "chathistory"
-    AZURE_COSMOS_CONTAINER  = "conversations"
+    AZURE_COSMOS_ACCOUNT   = try(module.cosmos[0].cosmos_account_name, "")
+    AZURE_COSMOS_DATABASE  = "chathistory"
+    AZURE_COSMOS_CONTAINER = "conversations"
 
     # Authentication (only meaningful when use_authentication = true)
-    AZURE_CLIENT_APP_ID  = var.azure_client_app_id
-    AZURE_SERVER_APP_ID  = var.azure_server_app_id
-    AZURE_TENANT_ID      = var.azure_tenant_id
+    AZURE_CLIENT_APP_ID = var.azure_client_app_id
+    AZURE_SERVER_APP_ID = var.azure_server_app_id
+    AZURE_TENANT_ID     = var.azure_tenant_id
 
     # Feature Flags
     USE_VECTORS                   = tostring(var.use_vectors)
@@ -59,12 +59,12 @@ locals {
     ENFORCE_ACCESS_CONTROL        = tostring(var.enforce_access_control)
     ENABLE_UNAUTHENTICATED_ACCESS = tostring(var.enable_unauthenticated_access)
     USE_APPLICATION_INSIGHTS      = tostring(var.use_application_insights)
-    USE_LANGUAGE_PICKER              = tostring(var.use_language_picker)
-    USE_INTEGRATED_VECTORIZATION     = tostring(var.use_integrated_vectorization)
-    USE_CONTENT_SAFETY               = tostring(var.use_content_safety)
-    USE_SEMANTIC_CACHE               = tostring(var.use_semantic_cache)
-    CACHE_SIMILARITY_THRESHOLD       = tostring(var.cache_similarity_threshold)
-    CACHE_TTL_SECONDS                = tostring(var.cache_ttl_seconds)
+    USE_LANGUAGE_PICKER           = tostring(var.use_language_picker)
+    USE_INTEGRATED_VECTORIZATION  = tostring(var.use_integrated_vectorization)
+    USE_CONTENT_SAFETY            = tostring(var.use_content_safety)
+    USE_SEMANTIC_CACHE            = tostring(var.use_semantic_cache)
+    CACHE_SIMILARITY_THRESHOLD    = tostring(var.cache_similarity_threshold)
+    CACHE_TTL_SECONDS             = tostring(var.cache_ttl_seconds)
 
     # Security
     USE_PROMPT_INJECTION_DETECTION = tostring(var.use_prompt_injection_detection)
@@ -74,8 +74,8 @@ locals {
     ENVIRONMENT = var.environment
 
     # Advanced RAG feature flags
-    USE_MULTI_QUERY     = tostring(var.use_multi_query)
-    MULTI_QUERY_COUNT   = tostring(var.multi_query_count)
+    USE_MULTI_QUERY           = tostring(var.use_multi_query)
+    MULTI_QUERY_COUNT         = tostring(var.multi_query_count)
     USE_PARENT_CHILD_CHUNKING = tostring(var.use_parent_child_chunking)
     USE_HYDE                  = tostring(var.use_hyde)
     USE_CRAG                  = tostring(var.use_crag)

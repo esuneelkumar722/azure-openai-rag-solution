@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -104,9 +105,19 @@ def run_evaluation(data: list[dict], azure_openai_endpoint: str) -> dict:
         )
         sys.exit(1)
 
+    # Use the same chat deployment the app serves with as the judge model so
+    # evaluation tracks the model under test. Overridable for cases where a
+    # cheaper or stronger judge is preferred (e.g. running the gate on a
+    # smaller deployment). GPT-4o was retired 2026-03-31 and must not be the
+    # default.
+    judge_deployment = os.environ.get(
+        "AZURE_OPENAI_EVAL_DEPLOYMENT",
+        os.environ.get("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-5.1"),
+    )
+
     model_config = AzureOpenAIModelConfiguration(
         azure_endpoint=azure_openai_endpoint,
-        azure_deployment="gpt-4o",
+        azure_deployment=judge_deployment,
     )
 
     groundedness = GroundednessEvaluator(model_config)

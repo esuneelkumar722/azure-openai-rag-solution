@@ -88,7 +88,7 @@ Answer:   "The PTO policy provides 20 days of leave."  ← UNGROUNDED (invents 2
 
 **RelevanceEvaluator:** Does the answer actually address the question?
 
-A technically accurate answer that addresses a different question scores poorly. Both evaluators use GPT-5.1 as the judge — they score on a 1-5 scale.
+A technically accurate answer that addresses a different question scores poorly. Both evaluators run an LLM-as-judge: by default the same Azure OpenAI deployment that serves the application (`AZURE_OPENAI_CHAT_DEPLOYMENT`, typically `gpt-5.1`), so the judge tracks the model under test. Set `AZURE_OPENAI_EVAL_DEPLOYMENT` to pin a different judge — useful when you want to gate the pipeline with a stronger reviewer or a cheaper one. The previous default, `gpt-4o`, was retired on 2026-03-31 and is no longer accepted. Both evaluators score on a 1-5 scale.
 
 ### Output
 

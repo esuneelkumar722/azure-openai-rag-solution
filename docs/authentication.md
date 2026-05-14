@@ -47,11 +47,12 @@ https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys
          ↓
 2. User authenticates with Entra ID (password, MFA, SSO...)
          ↓
-3. Entra ID redirects back with an authorization code
+3. Entra ID redirects back to the SPA with an authorization code in the URL
          ↓
-4. MSAL exchanges the code for tokens:
-   - Access token (Bearer token, ~1 hour)
-   - Refresh token (for silent renewal)
+4. On reload, App.tsx calls pca.handleRedirectPromise() to:
+   - Exchange the code for an access token (~1 hour) and refresh token
+   - Persist them in sessionStorage (cacheLocation: "sessionStorage")
+   - Attach the account so getAllAccounts() / getActiveAccount() return it
          ↓
 5. Every API request includes the Bearer token:
    Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
@@ -65,6 +66,12 @@ https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys
          ↓
 7. Request proceeds with UserContext(user_id="<your-azure-ad-object-id>-...", groups=["hr-group-id"])
 ```
+
+**Why `handleRedirectPromise()` is mandatory.** Without that call the SPA never finishes the authorization-code exchange, so MSAL stays in a half-initialised state: the URL hash still carries the AAD response but no account is attached to the instance. `getAllAccounts()` returns empty, the token provider returns `null`, and the UI looks as though sign-in silently failed. Calling it during the `useEffect` bootstrap is the documented MSAL.js v3 pattern and is what makes the redirect flow self-healing across page reloads.
+
+**Why `InteractionRequiredAuthError` triggers `acquireTokenRedirect`.** Silent acquisition fails when the refresh token expires, consent is revoked, or Conditional Access starts requiring a new challenge (e.g. MFA step-up). Falling through to an interactive redirect lets the user recover without manually signing out and back in. Returning `null` from the token provider instead would leave authenticated calls indefinitely unauthorised.
+
+**Why logout clears local session history.** `cacheLocation: "sessionStorage"` already evicts MSAL state on tab close, but the chat history in `localStorage["rag_sessions"]` survives a logout. On a shared browser the next signed-in user would otherwise inherit the previous user's conversations. `LoginButton.handleLogout` calls `clearAllSessions()` before redirecting to the AAD logout endpoint, and supplies `postLogoutRedirectUri: window.location.origin` so the user lands back on the app, not on a generic Microsoft sign-out page.
 
 ### The `oid` Claim
 

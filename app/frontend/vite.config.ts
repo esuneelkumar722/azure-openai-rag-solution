@@ -11,18 +11,11 @@ export default defineConfig({
     globals: true,
   },
   server: {
-    // During local dev, proxy API calls to the FastAPI backend
+    // During local dev, proxy backend API calls to the FastAPI process.
+    // All HTTP endpoints are mounted under the /v1 prefix; the frontend
+    // is served same-origin in production so no proxying is needed there.
     proxy: {
-      "/chat": "http://localhost:8000",
-      "/config": "http://localhost:8000",
-      "/health": "http://localhost:8000",
-      "/content": "http://localhost:8000",
-      "/upload": "http://localhost:8000",
-      "/documents": "http://localhost:8000",
-      "/speech": "http://localhost:8000",
-      "/feedback": "http://localhost:8000",
-      "/history": "http://localhost:8000",
-      "/auth_setup": "http://localhost:8000",
+      "/v1": "http://localhost:8000",
     },
   },
 });
