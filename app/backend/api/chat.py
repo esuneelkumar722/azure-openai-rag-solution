@@ -48,6 +48,7 @@ async def chat_stream(
             client=content_safety_client,
             text=user_message,
             block_threshold=settings.content_safety_block_threshold,
+            fail_open=settings.content_safety_fail_open,
         )
         if not result.is_safe:
             raise HTTPException(

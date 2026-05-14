@@ -115,7 +115,7 @@ else:
     query = messages[-1].content  # single turn or rewriting disabled
 ```
 
-The rewriting uses `rag/query_rewriter.py` and the Jinja2 template `rag/prompts/query_rewrite.jinja2`. Temperature is set to 0 for deterministic output.
+The rewriting uses `rag/query_rewriter.py` and the Jinja2 template `rag/prompts/query_rewrite.jinja2`. Temperature is set to 0 for deterministic output. Conversation history is capped at `QUERY_REWRITE_MAX_HISTORY` turns (default 10) to prevent the rewriter prompt from overflowing on long sessions.
 
 ---
 
@@ -470,7 +470,7 @@ This system applies the check twice:
 - **Gate 1 (input):** User's latest message checked _before_ retrieval runs. Harmful requests are stopped before any expensive operations (embedding, search, GPT) are executed.
 - **Gate 2 (output):** Assembled GPT response checked _after_ streaming completes. If flagged, an `ErrorStreamChunk` is emitted and citations are withheld.
 
-**Fail-open:** Service errors allow the request through with a warning logged. This prevents a Content Safety outage from taking down the chat service.
+**Fail-open (default):** Service errors allow the request through with a warning logged. This prevents a Content Safety outage from taking down the chat service. Set `CONTENT_SAFETY_FAIL_OPEN=false` for fail-closed behaviour where every message must be screened.
 
 **How to enable:**
 ```hcl
@@ -493,6 +493,7 @@ if settings.use_content_safety and content_safety_client:
         client=content_safety_client,
         text=body.messages[-1].content,
         block_threshold=settings.content_safety_block_threshold,
+        fail_open=settings.content_safety_fail_open,
     )
     if not result.is_safe:
         raise HTTPException(status_code=400,

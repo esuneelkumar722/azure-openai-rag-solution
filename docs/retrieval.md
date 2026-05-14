@@ -169,6 +169,7 @@ if settings.use_content_safety and content_safety_client:
         client=content_safety_client,
         text=body.messages[-1].content,
         block_threshold=settings.content_safety_block_threshold,
+        fail_open=settings.content_safety_fail_open,
     )
     if not result.is_safe:
         raise HTTPException(
@@ -267,22 +268,30 @@ Without rewriting, searching Azure AI Search for "Does it cover crowns?" returns
 ```python
 # rag/query_rewriter.py
 async def rewrite(self, messages: list[Message]) -> str:
+    question = messages[-1].content
+
+    # Truncate to the most recent turns to prevent the rewriter prompt from
+    # exceeding the model's context window on long conversations.
+    max_history = self._settings.query_rewrite_max_history  # default: 10
+    history = messages[:-1]
+    if len(history) > max_history:
+        history = history[-max_history:]
+
     template = self._env.get_template("query_rewrite.jinja2")
-    prompt = template.render(
-        history=messages[:-1],   # all previous turns
-        question=messages[-1].content  # current question
-    )
+    prompt = template.render(history=history, question=question)
     response = await self._openai.chat.completions.create(
         model=settings.azure_openai_chat_deployment,
         messages=[{"role": "user", "content": prompt}],
-        temperature=0,      # deterministic: same input → same output
-        max_tokens=150,
+        temperature=0,      # deterministic: same input produces same output
+        max_completion_tokens=150,
     )
     return response.choices[0].message.content.strip()
-    # → "Does Northwind Health Plus dental coverage include crown procedures?"
+    # produces: "Does Northwind Health Plus dental coverage include crown procedures?"
 ```
 
-The Jinja2 template (`rag/prompts/query_rewrite.jinja2`) formats the conversation history and instructs GPT to output only the standalone query — no explanation, no preamble.
+The Jinja2 template (`rag/prompts/query_rewrite.jinja2`) formats the conversation history and instructs GPT to output only the standalone query -- no explanation, no preamble.
+
+The `QUERY_REWRITE_MAX_HISTORY` setting (default 10) caps how many prior messages are included. For most conversations the last 10 turns provide enough context to resolve references. On very long conversations this prevents the rewriter prompt from exceeding the model's context window.
 
 The rewritten query is shown in the "thoughts" panel in the UI so users can see what the system searched for.
 
@@ -589,6 +598,7 @@ if self._content_safety_client and self._settings.use_content_safety:
         client=self._content_safety_client,
         text=full_response,
         block_threshold=self._settings.content_safety_block_threshold,
+        fail_open=self._settings.content_safety_fail_open,
     )
     if not safety_result.is_safe:
         yield ErrorStreamChunk(

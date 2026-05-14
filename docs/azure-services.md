@@ -365,7 +365,7 @@ Azure AI Vision (Computer Vision v3.x) is retiring in September 2026. Azure Cont
 
 **Why the async client:** The async `azure.ai.contentsafety.aio.ContentSafetyClient` is used so the safety check does not block the event loop. Blocking the event loop during a network call would stall all other in-flight requests on the same uvicorn worker.
 
-**Fail-open behaviour:** If the Content Safety API is unreachable (outage, network error), the request is allowed through with a warning logged. This prevents a Content Safety outage from taking down the chat service. To change to fail-closed, set `return ContentSafetyResult(is_safe=False)` in the exception handlers in `core/content_safety.py`.
+**Fail-open behaviour (default):** If the Content Safety API is unreachable (outage, network error), the request is allowed through with a warning logged. This prevents a Content Safety outage from taking down the chat service. Set `CONTENT_SAFETY_FAIL_OPEN=false` for fail-closed behaviour where service errors block the request.
 
 **Terraform module:** `infra/modules/content_safety/`
 

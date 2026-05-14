@@ -257,7 +257,8 @@ async def chat_stream(request: Request, body: ChatRequest,
     if settings.use_content_safety and content_safety_client:
         result = await check_text(client=content_safety_client,
                                    text=body.messages[-1].content,
-                                   block_threshold=settings.content_safety_block_threshold)
+                                   block_threshold=settings.content_safety_block_threshold,
+                                   fail_open=settings.content_safety_fail_open)
         if not result.is_safe:
             raise HTTPException(status_code=400, detail=f"Message blocked ({result.flagged_category}).")
 
@@ -383,7 +384,8 @@ async def run(self, messages, overrides) -> AsyncGenerator[str, None]:
     # 7b. Content Safety Gate 2 (output check — after streaming)
     if self._content_safety_client and settings.use_content_safety:
         result = await check_text(self._content_safety_client, full_response,
-                                   settings.content_safety_block_threshold)
+                                   settings.content_safety_block_threshold,
+                                   fail_open=settings.content_safety_fail_open)
         if not result.is_safe:
             yield ErrorStreamChunk(error=f"Response blocked ({result.flagged_category}).").model_dump_json() + "\n"
             return  # skip citations and cache store
@@ -418,13 +420,20 @@ async def run(self, messages, overrides) -> AsyncGenerator[str, None]:
 # rag/query_rewriter.py
 class QueryRewriter:
     async def rewrite(self, messages: list[Message]) -> str:
+        question = messages[-1].content
+        # Cap history to prevent prompt overflow on long conversations
+        max_history = self._settings.query_rewrite_max_history  # default: 10
+        history = messages[:-1]
+        if len(history) > max_history:
+            history = history[-max_history:]
+
         template = self._env.get_template("query_rewrite.jinja2")
-        prompt = template.render(history=messages[:-1], question=messages[-1].content)
+        prompt = template.render(history=history, question=question)
         response = await self._openai.chat.completions.create(
             model=settings.azure_openai_chat_deployment,
             messages=[{"role": "user", "content": prompt}],
             temperature=0,      # deterministic rewriting
-            max_tokens=150,
+            max_completion_tokens=150,
         )
         return response.choices[0].message.content.strip()
 ```
@@ -630,7 +639,7 @@ phase = "idle"       → action bar (feedback, analysis, export) appears
 | How does query rewriting work? | `rag/query_rewriter.py` + `rag/prompts/query_rewrite.jinja2` |
 | How does rate limiting work? | `core/rate_limiter.py` (slowapi, JWT oid as bucket key; Redis backend when `USE_REDIS_RATE_LIMIT=true`) |
 | How do health probes work? | `api/health.py` — `/health/live` (liveness), `/health/ready` (readiness with dep check), `/health` (full status) |
-| How does correlation ID tracking work? | `core/correlation.py` (`CorrelationIDMiddleware` + `RequestIDFilter`) — generates/reads `X-Request-ID`, attaches to OTel spans and logs |
+| How does correlation ID tracking work? | `core/correlation.py` (`CorrelationIDMiddleware` + `RequestIDFilter`) -- generates/reads `X-Request-ID` (validated: max 128 chars, `[a-zA-Z0-9._-]`), attaches to OTel spans and logs |
 | How does prompt injection detection work? | `core/prompt_injection.py` (`check_prompt_injection()`) — regex patterns, called in `api/chat.py` before Content Safety |
 | How are API endpoints versioned? | `app.py` — all user-facing routers use `prefix="/v1"`, health endpoints are unversioned |
 | How does content safety filtering work? | `core/content_safety.py` (`check_text()`) + `api/chat.py` Gate 1 + `rag/approach.py` Gate 2 |

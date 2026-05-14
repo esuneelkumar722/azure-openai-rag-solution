@@ -10,7 +10,7 @@ All endpoints are served from the Container App URL in production or `http://loc
 
 **Authentication:** When `USE_AUTHENTICATION=true`, include `Authorization: Bearer <token>` in all requests. When authentication is off (the default), no token is needed.
 
-**Correlation ID:** Every response includes `X-Request-ID` in the response headers. Include this ID in bug reports — it links directly to the request trace in Application Insights.
+**Correlation ID:** Every response includes `X-Request-ID` in the response headers. Include this ID in bug reports -- it links directly to the request trace in Application Insights. Clients may supply their own `X-Request-ID` in the request header (max 128 characters, alphanumeric/hyphens/underscores/dots only). Invalid or oversized IDs are silently replaced with a server-generated one.
 
 **Interactive docs:** Visit `http://localhost:8000/docs` (Swagger UI) when the backend is running. Only available when `ENVIRONMENT=dev` (the default). In production (`ENVIRONMENT=prod`), `/docs` and `/openapi.json` are disabled to prevent information disclosure.
 

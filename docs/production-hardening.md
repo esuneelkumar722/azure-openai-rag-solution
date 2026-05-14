@@ -327,18 +327,16 @@ CONTENT_SAFETY_BLOCK_THRESHOLD=2  # stricter: block low severity and above
 CONTENT_SAFETY_BLOCK_THRESHOLD=6  # permissive: only block highest severity
 ```
 
-### Fail-Open Design
+### Fail-Open vs Fail-Closed
 
-If the Content Safety service is unavailable (network error, API outage, rate limit), the request is **allowed through** and a warning is logged. This is called "fail-open":
+If the Content Safety service is unavailable (network error, API outage, rate limit), the default behaviour is **fail-open**: the request is allowed through and a warning is logged.
 
-```python
-# core/content_safety.py
-except HttpResponseError as exc:
-    logger.error("Content Safety API error (HTTP %s) — failing open: %s", ...)
-    return ContentSafetyResult(is_safe=True)  # ← allow through on error
+```bash
+CONTENT_SAFETY_FAIL_OPEN=true   # default -- service outage does not block chat
+CONTENT_SAFETY_FAIL_OPEN=false  # fail-closed -- blocks requests when service is unreachable
 ```
 
-**Why fail-open?** A Content Safety outage should not take down the entire chat service. The underlying model (GPT-5.1) still has its own safety training and the grounding instructions constrain it to your documents. For compliance-critical environments where fail-closed is required, change `is_safe=True` to `raise`.
+**Why fail-open by default?** A Content Safety outage should not take down the entire chat service. The underlying model (GPT-5.1) still has its own safety training and the grounding instructions constrain it to your documents. For compliance-critical environments where every message must be screened, set `CONTENT_SAFETY_FAIL_OPEN=false` to fail-closed -- the check will raise an exception on service errors, returning HTTP 500 to the client.
 
 ### Implementation
 
@@ -349,6 +347,7 @@ async def check_text(
     client: ContentSafetyClient,
     text: str,
     block_threshold: int,
+    fail_open: bool = True,
 ) -> ContentSafetyResult:
     truncated = text[:10_000]  # API limit is 10,000 characters
 
@@ -379,6 +378,7 @@ if settings.use_content_safety and content_safety_client:
         client=content_safety_client,
         text=body.messages[-1].content,
         block_threshold=settings.content_safety_block_threshold,
+        fail_open=settings.content_safety_fail_open,
     )
     if not result.is_safe:
         raise HTTPException(
@@ -396,6 +396,7 @@ if self._content_safety_client and self._settings.use_content_safety:
         client=self._content_safety_client,
         text=full_response,
         block_threshold=self._settings.content_safety_block_threshold,
+        fail_open=self._settings.content_safety_fail_open,
     )
     if not safety_result.is_safe:
         yield ErrorStreamChunk(
@@ -850,7 +851,7 @@ Application Insights records every request as a trace. But when a user says "my 
 Every request gets a unique ID: client-supplied via the `X-Request-ID` request header, or server-generated (`req-{8 hex chars}`) when the header is absent. This ID flows through the entire request lifecycle:
 
 ```
-Client request → X-Request-ID: req-a1b2c3d4
+Client request -- X-Request-ID: req-a1b2c3d4
     ↓
 CorrelationIDMiddleware (app.py) sets context variable
     ↓
@@ -858,8 +859,10 @@ OTel span: set_attribute("request_id", "req-a1b2c3d4")
     ↓
 Log records: every logger.info/warning/error includes request_id
     ↓
-Response header: X-Request-ID: req-a1b2c3d4  ← returned to client
+Response header: X-Request-ID: req-a1b2c3d4  -- returned to client
 ```
+
+**Validation:** Client-supplied IDs are validated before use. IDs must be at most 128 characters and contain only alphanumeric characters, hyphens, underscores, and dots (`[a-zA-Z0-9._-]`). Invalid or oversized IDs are silently replaced with a generated one. This prevents log injection attacks where a malicious client sends control characters or excessively long IDs.
 
 **App Insights query to find a specific request:**
 
@@ -1154,5 +1157,8 @@ The pre-release adversarial workflow (`safety_adversarial.yml`) uses the same OI
 | Automatic rollback | Broken image stays live after failed deploy | `.github/workflows/ci.yml` (deploy job) | Always on |
 | Terraform error surfacing | `|| true` hides refresh failures | `.github/workflows/ci.yml` (terraform job) | Always on |
 | Adversarial audit OIDC | Client secret stored in GitHub | `.github/workflows/safety_adversarial.yml` | Always on |
+| Content safety fail-open/closed | Hardcoded error handling policy | `core/content_safety.py` | Fail-open (configurable) |
+| Query rewriter history cap | Prompt overflow on long conversations | `rag/query_rewriter.py` | 10 turns max |
+| Correlation ID validation | Log injection via oversized/malformed IDs | `core/correlation.py` | 128 chars, safe chars only |
 
 All features are transparent to healthy normal usage — they only activate at the edges of the system.

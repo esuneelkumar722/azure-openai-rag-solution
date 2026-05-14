@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     azure_content_safety_endpoint: str = ""
     # Severity threshold for blocking: 0=safe 2=low 4=medium 6=high. Default blocks medium+.
     content_safety_block_threshold: int = 4
+    # Fail-open means a Content Safety outage does not block all chat requests.
+    # Set to false (fail-closed) if compliance requirements demand every message
+    # must be screened, even at the cost of availability during service outages.
+    content_safety_fail_open: bool = True
     use_content_safety: bool = False
 
     # ----- Context Window -----
@@ -160,6 +164,10 @@ class Settings(BaseSettings):
     use_vectors: bool = True
     use_semantic_ranker: bool = True
     use_query_rewriting: bool = True
+    # Maximum conversation turns sent to the query rewriter prompt.
+    # Longer histories are truncated to the most recent N messages to prevent
+    # the rewriter prompt from exceeding the model's context window.
+    query_rewrite_max_history: int = 10
     use_multimodal: bool = False
     use_speech_input: bool = False
     use_speech_output: bool = False

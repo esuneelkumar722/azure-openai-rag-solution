@@ -357,7 +357,7 @@ GATE 2 (output) — runs AFTER GPT finishes streaming
      an error event instead of citations
 ```
 
-**Fail-open:** If the Content Safety service itself is temporarily unavailable (network error, outage), requests are **allowed through** with a warning logged. The rationale: a Content Safety outage should not bring down the entire chat service, especially since GPT's own training provides a baseline safety layer. Compliance-critical deployments can change this to fail-closed.
+**Fail-open (default):** If the Content Safety service itself is temporarily unavailable (network error, outage), requests are **allowed through** with a warning logged. The rationale: a Content Safety outage should not bring down the entire chat service, especially since GPT's own training provides a baseline safety layer. Set `CONTENT_SAFETY_FAIL_OPEN=false` for fail-closed behaviour where every message must be screened, even at the cost of availability during outages.
 
 → See [Production Hardening](production-hardening.md#3-content-safety-filtering) for configuration and the complete implementation.
 
@@ -652,7 +652,7 @@ When a breaking change is needed (renamed field, changed response schema, differ
 
 Every HTTP request in a distributed system touches multiple services: the FastAPI app, Azure AI Search, Azure OpenAI. When something goes wrong, finding all the log lines and trace spans for a specific user request is difficult without a shared identifier.
 
-A correlation ID (also called a request ID or trace ID) is a unique token generated for each request and attached to everything that happens during its lifecycle:
+A correlation ID (also called a request ID or trace ID) is a unique token generated for each request and attached to everything that happens during its lifecycle. Client-supplied IDs are validated: they must be at most 128 characters and contain only alphanumeric characters, hyphens, underscores, and dots. Invalid or oversized IDs are silently replaced with a server-generated one.
 
 ```
 Client sends:  X-Request-ID: req-a1b2c3d4  (or server generates one)

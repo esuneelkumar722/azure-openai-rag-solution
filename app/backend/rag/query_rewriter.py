@@ -24,8 +24,14 @@ class QueryRewriter:
         if len(messages) <= 1:
             return messages[-1].content
 
-        history = messages[:-1]
         question = messages[-1].content
+
+        # Truncate to the most recent turns to prevent the rewriter prompt from
+        # exceeding the model's context window on long conversations.
+        max_history = self._settings.query_rewrite_max_history
+        history = messages[:-1]
+        if len(history) > max_history:
+            history = history[-max_history:]
 
         template = self._env.get_template("query_rewrite.jinja2")
         prompt = template.render(history=history, question=question)

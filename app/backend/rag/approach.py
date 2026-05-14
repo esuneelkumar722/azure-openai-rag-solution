@@ -470,6 +470,7 @@ class RAGApproach:
                     client=self._content_safety_client,
                     text=full_response,
                     block_threshold=self._settings.content_safety_block_threshold,
+                    fail_open=self._settings.content_safety_fail_open,
                 )
                 if not safety.is_safe:
                     yield ErrorStreamChunk(

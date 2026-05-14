@@ -115,6 +115,30 @@ async def test_fails_open_on_unexpected_exception():
 
 
 @pytest.mark.asyncio
+async def test_fail_closed_raises_on_http_error():
+    """With fail_open=False, an HTTP error should propagate as an exception."""
+    from azure.core.exceptions import HttpResponseError
+
+    client = AsyncMock()
+    client.analyze_text = AsyncMock(
+        side_effect=HttpResponseError(message="Service unavailable", response=MagicMock(status_code=503))
+    )
+
+    with pytest.raises(HttpResponseError):
+        await check_text(client, "Some message.", block_threshold=4, fail_open=False)
+
+
+@pytest.mark.asyncio
+async def test_fail_closed_raises_on_unexpected_exception():
+    """With fail_open=False, any unexpected exception should propagate."""
+    client = AsyncMock()
+    client.analyze_text = AsyncMock(side_effect=RuntimeError("unexpected"))
+
+    with pytest.raises(RuntimeError):
+        await check_text(client, "Some message.", block_threshold=4, fail_open=False)
+
+
+@pytest.mark.asyncio
 async def test_long_text_is_truncated_to_10000_chars():
     """Text longer than 10,000 characters must be truncated before the API call."""
     client = _make_client([("Hate", 0), ("Violence", 0), ("Sexual", 0), ("SelfHarm", 0)])
