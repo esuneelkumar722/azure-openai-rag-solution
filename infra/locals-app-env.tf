@@ -8,7 +8,7 @@ locals {
     AZURE_OPENAI_CHAT_MODEL           = var.openai_chat_model
     AZURE_OPENAI_EMBEDDING_DEPLOYMENT = var.openai_embedding_model
     AZURE_OPENAI_EMBEDDING_MODEL      = var.openai_embedding_model
-    AZURE_OPENAI_API_VERSION          = "2024-10-21"
+    AZURE_OPENAI_API_VERSION          = var.openai_api_version
 
     # Azure AI Search
     AZURE_SEARCH_ENDPOINT   = module.search.endpoint

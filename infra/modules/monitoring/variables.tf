@@ -20,3 +20,21 @@ variable "storage_account_blob_id" {
   default     = ""
   description = "The blob services sub-resource ID (storage_account_id + '/blobServices/default')."
 }
+
+variable "document_intelligence_account_id" {
+  type        = string
+  default     = ""
+  description = "Resource ID of the Document Intelligence account. Empty = skip diagnostic setting."
+}
+
+variable "cosmos_account_id" {
+  type        = string
+  default     = ""
+  description = "Resource ID of the Cosmos DB account. Empty = skip (use_chat_history_cosmos=false)."
+}
+
+variable "redis_account_id" {
+  type        = string
+  default     = ""
+  description = "Resource ID of the Redis Cache account. Empty = skip (use_redis_rate_limit=false)."
+}

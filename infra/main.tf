@@ -29,6 +29,10 @@ module "monitoring" {
   openai_account_id       = module.openai.account_id
   search_service_id       = module.search.search_service_id
   storage_account_blob_id = "${module.storage.storage_account_id}/blobServices/default"
+  # Optional service diagnostics — empty string when the feature flag is off
+  document_intelligence_account_id = module.document_intelligence.account_id
+  cosmos_account_id                = try(module.cosmos[0].cosmos_account_id, "")
+  redis_account_id                 = try(module.redis[0].account_id, "")
 }
 
 module "storage" {

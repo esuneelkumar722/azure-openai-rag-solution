@@ -147,6 +147,9 @@ jobs:
           cache-dependency-path: app/frontend/package-lock.json
 
       - name: Install dependencies
+        # --legacy-peer-deps: @azure/msal-react declares react ^17 || ^18 as a peer dep
+        # but works correctly with React 19. Remove this flag once MSAL React ships
+        # updated peer dep declarations for React 19.
         working-directory: app/frontend
         run: npm ci --legacy-peer-deps
 
@@ -238,6 +241,10 @@ jobs:
         working-directory: infra
         run: terraform validate
 
+      # Note: the TF_VAR_* block below is repeated for refresh, apply, and destroy because
+      # GitHub Actions does not support YAML anchors. A composite action or reusable
+      # workflow could deduplicate this, but the overhead is not worth it for a single
+      # pipeline — the repetition is explicit and easy to audit.
       - name: Terraform refresh state
         # Syncs the state file with what actually exists in Azure before applying.
         # This prevents "resource already exists" errors caused by partial previous runs.
@@ -271,6 +278,7 @@ jobs:
           TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
           TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
           TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
+          TF_VAR_openai_api_version:                ${{ vars.TF_OPENAI_API_VERSION                || '2024-10-21' }}
         run: terraform apply -refresh-only -auto-approve
 
       - name: Terraform apply
@@ -300,6 +308,7 @@ jobs:
           TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
           TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
           TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
+          TF_VAR_openai_api_version:                ${{ vars.TF_OPENAI_API_VERSION                || '2024-10-21' }}
         run: terraform apply -auto-approve
 
       - name: Terraform destroy
@@ -329,6 +338,7 @@ jobs:
           TF_VAR_multi_query_count:                 ${{ vars.TF_MULTI_QUERY_COUNT                 || '3'     }}
           TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
           TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
+          TF_VAR_openai_api_version:                ${{ vars.TF_OPENAI_API_VERSION                || '2024-10-21' }}
         run: terraform destroy -auto-approve
 
       - name: Capture terraform outputs

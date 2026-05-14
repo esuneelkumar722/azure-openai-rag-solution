@@ -57,3 +57,37 @@ resource "azurerm_monitor_diagnostic_setting" "storage_blob" {
   enabled_log { category = "StorageDelete" }
   metric { category = "Transaction" }
 }
+
+resource "azurerm_monitor_diagnostic_setting" "document_intelligence" {
+  count                      = var.document_intelligence_account_id != "" ? 1 : 0
+  name                       = "diag-doc-intel"
+  target_resource_id         = var.document_intelligence_account_id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
+
+  enabled_log { category = "Audit" }
+}
+
+# Cosmos DB diagnostic setting — provisioned only when use_chat_history_cosmos=true.
+# DataPlaneRequests logs every read/write with RU cost and status code — essential for
+# diagnosing throttling (429) and unexpected latency on conversation history operations.
+resource "azurerm_monitor_diagnostic_setting" "cosmos" {
+  count                      = var.cosmos_account_id != "" ? 1 : 0
+  name                       = "diag-cosmos"
+  target_resource_id         = var.cosmos_account_id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
+
+  enabled_log { category = "DataPlaneRequests" }
+  enabled_log { category = "QueryRuntimeStatistics" }
+}
+
+# Redis diagnostic setting — provisioned only when use_redis_rate_limit=true.
+# Basic C0 has no log categories; only metrics are available for this tier.
+# enabled_metric is the non-deprecated replacement for the metric block in azurerm 4.x.
+resource "azurerm_monitor_diagnostic_setting" "redis" {
+  count                      = var.redis_account_id != "" ? 1 : 0
+  name                       = "diag-redis"
+  target_resource_id         = var.redis_account_id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
+
+  enabled_metric { category = "AllMetrics" }
+}

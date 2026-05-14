@@ -60,6 +60,12 @@ variable "openai_chat_capacity" {
   description = "Chat model capacity in thousands of TPM. 10 = 10,000 TPM."
 }
 
+variable "openai_api_version" {
+  type        = string
+  default     = "2024-10-21"
+  description = "Azure OpenAI REST API version used by the application. Update here to roll across all environments without a code change."
+}
+
 variable "openai_embedding_model" {
   type    = string
   default = "text-embedding-3-large"

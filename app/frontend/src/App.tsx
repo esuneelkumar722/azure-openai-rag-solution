@@ -38,7 +38,11 @@ export default function App() {
           cfg.azure_client_app_id &&
           cfg.azure_tenant_id
         ) {
-          const authSetup = await fetch("/v1/auth_setup").then((r) => r.json());
+          const authResp = await fetch("/v1/auth_setup");
+          if (!authResp.ok) {
+            throw new Error(`auth_setup returned ${authResp.status}`);
+          }
+          const authSetup = await authResp.json();
           cfg.scope = authSetup.scope ?? "";
 
           const pca = new PublicClientApplication(

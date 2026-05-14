@@ -69,3 +69,34 @@ resource "azurerm_ai_foundry_project" "project" {
     type = "SystemAssigned"
   }
 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AI Foundry Hub OpenAI connection
+#
+# An explicit connection between this Hub and the Azure OpenAI deployment would
+# make the OpenAI endpoint visible in the AI Foundry portal (Hub -> Connections)
+# and allow SDK-based workflows to discover it without reading env vars.
+#
+# azurerm 4.x does not yet have a native resource for AI Foundry connections.
+# The correct approach is to use the azapi provider:
+#
+#   resource "azapi_resource" "openai_connection" {
+#     type      = "Microsoft.MachineLearningServices/workspaces/connections@2024-07-01-preview"
+#     name      = "openai-connection"
+#     parent_id = azurerm_ai_foundry.hub.id
+#     body = {
+#       properties = {
+#         category     = "AzureOpenAI"
+#         target       = var.openai_endpoint
+#         authType     = "AAD"
+#         isSharedToAll = true
+#       }
+#     }
+#   }
+#
+# Adding azapi as a provider is deferred — the safety evaluation SDK reads
+# AZURE_OPENAI_ENDPOINT from the environment variable (set in the CI pipeline
+# from terraform output) and works correctly without a registered connection.
+# The Hub's system-assigned identity already has "Cognitive Services OpenAI User"
+# RBAC on the OpenAI account (see azurerm_role_assignment.ai_foundry_openai in main.tf).
+# ─────────────────────────────────────────────────────────────────────────────

@@ -686,6 +686,14 @@ This means each environment independently controls which features are on. A flag
 | `TF_USE_PROMPT_INJECTION_DETECTION` | `true` (default) | Pattern-based prompt injection guard — enabled by default, no extra infrastructure |
 | `TF_USE_MULTI_QUERY` | `true` | 3 parallel query variations + RRF fusion for broader recall |
 
+You can also control infrastructure-level settings that are not feature flags:
+
+| Variable | Default | What it controls |
+| --- | --- | --- |
+| `TF_OPENAI_API_VERSION` | `2024-10-21` | Azure OpenAI REST API version used by the application |
+| `TF_MULTI_QUERY_COUNT` | `3` | Number of parallel query variations for multi-query RAG |
+| `TF_CONVERSATION_TTL_SECONDS` | `-1` (no expiry) | Cosmos DB conversation history TTL |
+
 Flags not in this table (`use_authentication`, `use_multimodal`, `use_integrated_vectorization`, etc.) require additional setup before enabling — see their descriptions in `infra/variables-feature-flags.tf`.
 
 > **Re-ingestion required:** `USE_PARENT_CHILD_CHUNKING` and `USE_CONTEXTUAL_RETRIEVAL` change how documents are chunked and embedded. Enabling them in CI only affects documents ingested *after* the flag is set. Run `prepdocs.py` against your document set after enabling to rebuild the index with the new chunking strategy.

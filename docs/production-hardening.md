@@ -1122,13 +1122,50 @@ Items older than the TTL are automatically cleaned up by Cosmos DB. This prevent
 
 ### Diagnostic Settings
 
-Platform logs from Azure OpenAI, AI Search, and Storage are automatically shipped to the Log Analytics workspace. This captures:
+Platform logs from all Azure services are shipped to the Log Analytics workspace. The monitoring module provisions a diagnostic setting for each service that is deployed. Conditional settings (Cosmos, Redis) are created only when the corresponding feature flag is on — Terraform uses `count = var.X != "" ? 1 : 0` so no manual cleanup is required when a flag is toggled off.
 
-- **OpenAI:** Audit logs, request/response traces (token usage, latency, model, deployment)
-- **AI Search:** Operation logs (query patterns, indexing activity)
-- **Storage:** Blob read/write/delete operations
+| Service | Log categories | Notes |
+| --- | --- | --- |
+| Azure OpenAI | Audit, RequestResponse | Token usage, latency, model ID per request |
+| AI Search | OperationLogs | Query patterns, indexing activity, throttling |
+| Storage (Blob) | StorageRead, StorageWrite, StorageDelete | Access audit trail |
+| Document Intelligence | Audit | Always deployed, was previously missing |
+| Cosmos DB | DataPlaneRequests, QueryRuntimeStatistics | Only when `use_chat_history_cosmos=true` |
+| Redis | AllMetrics (enabled_metric) | Only when `use_redis_rate_limit=true`; Basic C0 has no log categories |
 
-Without diagnostic settings, Azure service-level issues (throttling, auth failures, capacity problems) are invisible in the monitoring stack.
+Without diagnostic settings, Azure service-level issues (throttling, auth failures, capacity limits) are invisible in the monitoring stack. The Cosmos DB `DataPlaneRequests` log is especially valuable — it includes the Request Unit cost per operation, which lets you detect RU throttling before it causes visible errors.
+
+### CORS Method Restriction
+
+The CORS middleware now restricts `allow_methods` to `["GET", "POST", "OPTIONS"]` rather than `["*"]`. The API only uses GET (health, config, content, history endpoints) and POST (chat, upload, feedback). Allowing DELETE, PUT, and PATCH via CORS creates unnecessary browser-accessible surface area. `OPTIONS` is required for CORS preflight requests.
+
+```python
+# app/backend/app.py
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+```
+
+### Resource Group Deletion Guard
+
+`prevent_deletion_if_contains_resources = true` in `providers.tf` prevents Terraform from deleting a resource group that still contains resources not managed by the current Terraform state. This guards against accidental data loss when resources are created manually in the portal or when state drift occurs. Resources fully managed by Terraform are not affected — `terraform destroy` still works because Terraform deletes the managed resources first, then removes the empty group.
+
+### Azure OpenAI API Version as Variable
+
+`AZURE_OPENAI_API_VERSION` was previously hardcoded as `"2024-10-21"` in `locals-app-env.tf`. It is now `var.openai_api_version` with a default of `"2024-10-21"`, and can be set in `terraform.tfvars` or via the `TF_OPENAI_API_VERSION` GitHub Variable in CI. This means an API version update rolls across all environments without touching application code.
+
+```hcl
+# terraform.tfvars — override when a new stable API version is released
+openai_api_version = "2024-10-21"
+```
+
+### OpenTelemetry Instrumentation Coverage
+
+The `opentelemetry-instrumentation-httpx` and `opentelemetry-instrumentation-aiohttp-client` packages are now in `pyproject.toml` as core dependencies alongside the SDK and FastAPI instrumentation. Previously they were only in `requirements.txt` (Docker) and installed conditionally at runtime. Without them in `pyproject.toml`, local development would silently skip outbound HTTP tracing — Azure OpenAI calls and Azure SDK calls would appear as gaps in distributed traces rather than properly attributed spans.
 
 ---
 
@@ -1231,7 +1268,14 @@ The pre-release adversarial workflow (`safety_adversarial.yml`) uses the same OI
 | KV purge protection | Accidental vault/secret deletion | `infra/modules/ai_foundry/` | Off in dev, on in prod |
 | KV RBAC authorization | Legacy access policies lack PIM/CA | `infra/modules/ai_foundry/` | Always on |
 | Cosmos TTL | Unbounded conversation history growth | `infra/modules/cosmos/` | Off (opt-in via `conversation_ttl_seconds`) |
-| Diagnostic settings | Missing platform logs | `infra/modules/monitoring/` | Always on |
+| Diagnostic settings (core) | Missing platform logs | `infra/modules/monitoring/` | Always on |
+| Diagnostic settings (Doc Intel) | Doc Intel issues invisible | `infra/modules/monitoring/` | Always on |
+| Diagnostic settings (Cosmos) | Cosmos throttling invisible | `infra/modules/monitoring/` | On when `use_chat_history_cosmos=true` |
+| Diagnostic settings (Redis) | Redis metrics invisible | `infra/modules/monitoring/` | On when `use_redis_rate_limit=true` |
+| CORS method restriction | Unnecessary browser surface area | `app/backend/app.py` | GET, POST, OPTIONS only |
+| Resource group deletion guard | Accidental `terraform destroy` data loss | `infra/providers.tf` | Always on |
+| API version variable | Hardcoded in locals, requires code change to update | `infra/variables.tf`, `locals-app-env.tf` | Default: 2024-10-21 |
+| OTel instrumentation packages | httpx/aiohttp traces missing in local dev | `pyproject.toml` | Always on |
 | OTel span scope | Span closed before pipeline runs — attributes dropped | `rag/approach.py` | Always on |
 | Container App scaling | Fixed single replica, no scale-out under load | `infra/modules/container_apps/main.tf` | min=1, max=5, concurrent=10 |
 | Multiple revision mode | No traffic split or instant rollback capability | `infra/modules/container_apps/main.tf` | Always on |
