@@ -13,8 +13,8 @@ resource "azurerm_redis_cache" "main" {
   capacity            = 0         # C0 = 250 MB — more than enough for counters
   family              = "C"
   sku_name            = "Basic"   # No SLA / no replica — acceptable for rate limiting
-  minimum_tls_version = "1.2"
-  enable_non_ssl_port = false     # force TLS (port 6380)
+  minimum_tls_version   = "1.2"
+  non_ssl_port_enabled  = false     # force TLS (port 6380)
 
   redis_configuration {}
 
