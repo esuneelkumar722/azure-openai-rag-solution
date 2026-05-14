@@ -544,9 +544,10 @@ make dev-backend       # Start FastAPI on http://localhost:8000
 make dev-frontend      # Start Vite dev server on http://localhost:5173
 
 # Code quality
-make test              # Run all tests (unit + integration)
+make test              # Run all tests (backend + frontend)
 make test-unit         # Run unit tests only (no Azure needed)
 make test-integration  # Run integration tests only (mocked Azure)
+make test-frontend     # Run frontend unit tests only (vitest)
 make lint              # ruff check (Python) + tsc --noEmit (TypeScript)
 
 # Document ingestion

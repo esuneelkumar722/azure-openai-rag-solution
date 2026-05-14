@@ -725,9 +725,13 @@ pytest tests/unit -v
 # Integration tests only (mocked Azure clients)
 pytest tests/integration -v
 
+# Frontend unit tests (vitest + jsdom)
+cd app/frontend && npx vitest run
+
 # Using the Makefile
 make test-unit
 make test-integration
+make test-frontend
 make test
 ```
 
@@ -815,6 +819,47 @@ async def test_my_endpoint(client):
 ```
 
 The `client` fixture from `conftest.py` is automatically injected — it provides a fully functional FastAPI test client with mocked Azure services.
+
+### Frontend Tests
+
+The frontend uses vitest with jsdom for unit testing. Tests live alongside source files (`*.test.ts`).
+
+```bash
+cd app/frontend && npx vitest run
+# or: npm test
+```
+
+**`src/api/api.test.ts` -- 25 tests**
+
+Tests the API layer in `api/api.ts` using mocked `fetch`:
+- `getConfig` parses response and throws on failure
+- `chatStream` NDJSON parsing: dispatches thoughts, delta, citations, usage, and error chunks to the correct callbacks
+- Malformed JSON lines and blank lines are silently skipped without crashing the stream
+- Multi-chunk streaming (data split across reads) reassembles correctly
+- Auth token injection via `setTokenProvider`
+- `uploadDocument`, `submitFeedback`, `exportConversation`, `listDocuments`, `deleteDocument`, `synthesizeSpeech` all send correct payloads and handle errors
+
+**`src/utils/sessionHistory.test.ts` -- 15 tests**
+
+Tests browser-local session persistence in `utils/sessionHistory.ts`:
+- `loadSessions` returns empty on missing/corrupt localStorage
+- `saveSession` generates title from first user message (truncated to 60 chars), caps messages at 100, caps sessions at 20
+- `deleteSession` removes by ID, no-op for nonexistent
+- `newSessionId` returns valid unique UUIDs
+
+**`src/auth/msalConfig.test.ts` -- 3 tests**
+
+Tests MSAL configuration builders in `auth/msalConfig.ts`:
+- `buildMsalConfig` returns correct authority URL, client ID, and cache settings
+- `buildLoginRequest` wraps the scope string in a single-element scopes array
+
+**`src/i18n/translations.test.ts` -- 6 tests**
+
+Translation completeness checks for `i18n/translations.ts`:
+- Every language in `LANGUAGES` has a matching entry in `TRANSLATIONS`
+- Every language has all translation keys (no missing or extra keys)
+- No translation value is empty
+- Speech locales match BCP-47 format
 
 ### What Is NOT Tested
 

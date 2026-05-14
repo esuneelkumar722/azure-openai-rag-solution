@@ -10,12 +10,16 @@ dev-frontend:
 # ── Testing ────────────────────────────────────────────────────────────────────
 test:
 	pytest tests/ -v
+	cd app/frontend && npx vitest run
 
 test-unit:
 	pytest tests/unit -v
 
 test-integration:
 	pytest tests/integration -v
+
+test-frontend:
+	cd app/frontend && npx vitest run
 
 lint:
 	ruff check app/backend tests
