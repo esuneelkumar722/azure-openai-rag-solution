@@ -6,6 +6,13 @@ terraform {
       source  = "hashicorp/azurerm"
       version = "~> 4.0"
     }
+    # azapi is the official HashiCorp provider for Azure REST APIs not yet wrapped
+    # by azurerm. Used here solely for the AI Foundry Hub OpenAI connection resource,
+    # which azurerm 4.x does not expose natively.
+    azapi = {
+      source  = "azure/azapi"
+      version = "~> 2.0"
+    }
     random = {
       source  = "hashicorp/random"
       version = "~> 3.6"

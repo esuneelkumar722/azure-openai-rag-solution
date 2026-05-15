@@ -457,10 +457,13 @@ use_redis_rate_limit = true
 
 **Resources created:**
 1. **Key Vault** (Standard tier): Required by AI Foundry Hub for secret management
-2. **AI Foundry Hub** (`azurerm_ai_foundry`): Parent workspace. Connected to the existing Storage Account and App Insights.
-3. **AI Foundry Project** (`azurerm_ai_foundry_project`): Child project where evaluations run. Inherits the hub's connections.
+2. **AI Foundry Hub** (`azurerm_ai_foundry`): Parent workspace, linked to the existing Storage Account and App Insights
+3. **AI Foundry Project** (`azurerm_ai_foundry_project`): Child project where evaluations run, inherits all Hub connections
+4. **OpenAI connection** (`azapi_resource` — `conn-openai`): Registers the Azure OpenAI deployment as a named connection on the Hub using AAD (managed identity) auth. This makes the deployment visible in the AI Foundry portal under Hub connections and allows SDK workflows to auto-discover the endpoint without relying on env vars. `azurerm` 4.x has no native resource for Hub connections, so the `azapi` provider is used to call the Azure ML Workspace connections REST API directly.
 
 **Why Key Vault is required:** Azure AI Foundry Hub requires Key Vault for storing service credentials internally. This is a mandatory dependency even when using managed identity for everything else.
+
+**Why `azapi` for the connection:** `azurerm` wraps the most common Azure resource types but lags behind new API surfaces. `azapi` fills that gap — it sends raw JSON to any Azure REST endpoint and is maintained by the same HashiCorp/Azure team. The connection resource is the only place `azapi` is used in this project.
 
 **Terraform module:** `infra/modules/ai_foundry/`
 
