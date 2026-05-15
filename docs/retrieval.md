@@ -382,16 +382,18 @@ When `ENFORCE_ACCESS_CONTROL=true`, an OData filter is added to the search:
 # rag/retriever.py
 if settings.enforce_access_control and user_id:
     conditions = [
-        f"user_id eq '{user_id}'",  # user's own uploaded docs
-        "user_id eq ''",            # shared/org docs
+        f"user_id eq '{odata_quote(user_id)}'",  # user's own uploaded docs
+        "user_id eq ''",                         # shared/org docs
     ]
     for group_id in user_groups:
-        conditions.append(f"groups/any(g: g eq '{group_id}')")
+        conditions.append(f"groups/any(g: g eq '{odata_quote(group_id)}')")
     params["filter"] = " or ".join(conditions)
     # Example: "user_id eq 'abc' or user_id eq '' or groups/any(g: g eq 'hr-group-id')"
 ```
 
 Azure AI Search applies this filter **before** ranking. No matter how relevant a chunk is, if it fails the ACL filter, it does not appear in results.
+
+**Filter injection safety:** every value embedded in an OData filter goes through `odata_quote()` (defined in `models/search.py`). The function doubles any single-quote in the value, so a malicious input like `x' or '1'='1` is safely embedded as `x'' or ''1''=''1`. The same helper is used in `api/content.py` (filename from URL path — directly attacker-controlled) and `ingestion/indexer.py` (title for chunk deletion — also user-supplied). Without escaping, a single crafted filename could wipe the entire search index or bypass document-level ACLs.
 
 ### 4d: Semantic Ranker
 

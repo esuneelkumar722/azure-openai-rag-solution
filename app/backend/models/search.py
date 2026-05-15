@@ -32,3 +32,18 @@ class SearchResult(BaseModel):
     def llm_content(self) -> str:
         """Returns parent_content for LLM generation when available, else content."""
         return self.parent_content if self.parent_content else self.content
+
+
+def odata_quote(value: str) -> str:
+    """
+    Escapes a value for safe use inside an OData string literal in a Search filter.
+
+    OData escapes a literal single-quote inside a string by doubling it ('').
+    Always wrap the result in single quotes:  f"field eq '{odata_quote(value)}'"
+
+    Without this, any field value embedded in a filter string is an injection
+    vector: a value like  x' or '1'='1  ends the literal early and rewrites
+    the filter. ACL filters using the user's identity claims and filename
+    parameters from the request path are the highest-impact sinks.
+    """
+    return value.replace("'", "''")

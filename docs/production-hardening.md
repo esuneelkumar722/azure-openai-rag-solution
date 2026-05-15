@@ -1285,6 +1285,7 @@ The pre-release adversarial workflow (`safety_adversarial.yml`) uses the same OI
 | Safety audit consistency | Non-sensitive values stored as GitHub Secrets | `.github/workflows/safety_adversarial.yml` | GitHub Variables |
 | AI Foundry Hub OpenAI connection | Hub had no registered connection — portal and SDK auto-discovery broken | `infra/modules/ai_foundry/main.tf` (azapi_resource) | Always on when `use_ai_project=true` |
 | Hub-based endpoint discovery in eval scripts | Endpoint injected via env var even with a Hub connection available | `evals/safety_evaluate.py`, `evals/evaluate.py`, CI workflows | Resolves via `conn-openai` at runtime, env-var fallback |
+| OData filter injection (ACL bypass, mass delete) | User-controlled values embedded in Search filter f-strings | `models/search.py` (`odata_quote`), applied in `api/content.py`, `ingestion/indexer.py`, `rag/retriever.py` | Every value escaped before embedding |
 | Diagnostic settings (deprecated metric blocks) | `metric` block deprecated in azurerm 4.x | `infra/modules/monitoring/main.tf` | All resources use `enabled_metric` |
 | Dependency vulnerability scan | Known CVEs in Python packages | `.github/workflows/ci.yml` (pip-audit) | Always on |
 | Dockerfile HEALTHCHECK | No Docker-native health status | `app/backend/Dockerfile` | Always on |

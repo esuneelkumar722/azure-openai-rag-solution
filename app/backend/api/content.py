@@ -39,16 +39,20 @@ async def _user_can_access_document(request: Request, filename: str, user: UserC
         return False  # anonymous users cannot access ACL-protected documents
 
     from azure.search.documents.aio import SearchClient
-    from models.search import IndexFields
+    from models.search import IndexFields, odata_quote
 
     search_client: SearchClient = request.app.state.search_client
+    # Every value embedded in the OData filter is single-quote-escaped to prevent
+    # filter injection. filename comes from the URL path (attacker-controlled);
+    # user_id and group_id are JWT claims (currently safe, escaped for defense
+    # in depth in case claim sources change).
     conditions = [
-        f"user_id eq '{user.user_id}'",
+        f"user_id eq '{odata_quote(user.user_id)}'",
         "user_id eq ''",
     ]
     for group_id in user.groups:
-        conditions.append(f"groups/any(g: g eq '{group_id}')")
-    acl_filter = f"title eq '{filename}' and ({' or '.join(conditions)})"
+        conditions.append(f"groups/any(g: g eq '{odata_quote(group_id)}')")
+    acl_filter = f"title eq '{odata_quote(filename)}' and ({' or '.join(conditions)})"
 
     results = await search_client.search(
         search_text="*",

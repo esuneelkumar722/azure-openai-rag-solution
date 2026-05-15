@@ -224,10 +224,13 @@ async def delete_chunks_by_title(search_client: SearchClient, title: str) -> int
     Called when a user deletes an uploaded document.
     Returns the number of chunks deleted.
     """
-    # Find all chunk IDs for this document
+    # title comes from the DELETE endpoint path parameter, so it is attacker-
+    # controlled. Without odata_quote, a value like  x' or title ne ''  would
+    # match every chunk in the index and wipe the entire search backend.
+    from models.search import odata_quote
     results = search_client.search(
         search_text="*",
-        filter=f"title eq '{title}'",
+        filter=f"title eq '{odata_quote(title)}'",
         select=[IndexFields.ID],
         top=1000,
     )

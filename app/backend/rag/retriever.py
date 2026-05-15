@@ -4,7 +4,7 @@ from azure.search.documents.aio import SearchClient
 from azure.search.documents.models import QueryType, VectorizedQuery
 from core.config import Settings
 from models.chat import RAGOverrides
-from models.search import IndexFields, SearchResult
+from models.search import IndexFields, SearchResult, odata_quote
 from openai import AsyncAzureOpenAI
 
 
@@ -82,12 +82,15 @@ class Retriever:
         #   2. The document belongs directly to this user (user_id = oid)
         #   3. The document is restricted to a group the user belongs to
         if self._settings.enforce_access_control and user_id:
+            # JWT oid and groups claims are GUIDs from Entra ID today, but optional
+            # claims and federated identity providers can extend the claim set with
+            # arbitrary text. Escaping here keeps the filter safe regardless of source.
             conditions = [
-                f"user_id eq '{user_id}'",
+                f"user_id eq '{odata_quote(user_id)}'",
                 "user_id eq ''",
             ]
             for group_id in (user_groups or []):
-                conditions.append(f"groups/any(g: g eq '{group_id}')")
+                conditions.append(f"groups/any(g: g eq '{odata_quote(group_id)}')")
             params["filter"] = " or ".join(conditions)
 
         results: list[SearchResult] = []
