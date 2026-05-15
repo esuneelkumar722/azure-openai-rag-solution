@@ -34,19 +34,27 @@ eval:
 	python evals/evaluate.py --endpoint http://localhost:8000
 
 # ── Docker / ACR / Container Apps ─────────────────────────────────────────────
-REGISTRY   := acraoairagdevimjsi0.azurecr.io
-APP_NAME   := ca-aoairag-dev
-RG         := rg-aoairag-dev
+# Resource identifiers are resolved from Terraform outputs at recipe-evaluation
+# time so they stay in sync with the deployed environment automatically.
+# Requires: cd infra && terraform init (run once after checkout)
 
-build:
+_tf-registry:
+	$(eval REGISTRY := $(shell terraform -chdir=infra output -raw container_registry_server))
+	$(eval ACR_NAME := $(shell echo "$(REGISTRY)" | cut -d. -f1))
+
+_tf-app:
+	$(eval APP_NAME := $(shell terraform -chdir=infra output -raw container_app_name))
+	$(eval RG       := $(shell terraform -chdir=infra output -raw resource_group_name))
+
+build: _tf-registry _tf-app
 	az acr build \
-		--registry acraoairagdevimjsi0 \
+		--registry $(ACR_NAME) \
 		--resource-group $(RG) \
 		--image backend:latest \
 		--file app/backend/Dockerfile \
 		.
 
-deploy:
+deploy: _tf-registry _tf-app
 	az containerapp update \
 		--name $(APP_NAME) \
 		--resource-group $(RG) \

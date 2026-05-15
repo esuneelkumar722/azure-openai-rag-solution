@@ -19,13 +19,9 @@ from azure.search.documents.indexes.models import (
 )
 from ingestion.models import DocumentChunk
 from ingestion.retry import with_retry
-from models.search import IndexFields
+from models.search import EMBEDDING_DIMENSIONS, IndexFields
 
 logger = logging.getLogger(__name__)
-
-# Must match the embedding model output dimensions.
-# text-embedding-3-large → 3072 dimensions.
-_EMBEDDING_DIMENSIONS = 3072
 
 # Upsert in batches of 100 — Azure AI Search recommends <= 1000 documents per batch.
 _UPLOAD_BATCH_SIZE = 100
@@ -81,7 +77,7 @@ async def ensure_index(index_client: SearchIndexClient, index_name: str) -> None
         SearchField(
             name=IndexFields.EMBEDDING,
             type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
-            vector_search_dimensions=_EMBEDDING_DIMENSIONS,
+            vector_search_dimensions=EMBEDDING_DIMENSIONS,
             vector_search_profile_name="hnsw-profile",
         ),
     ]

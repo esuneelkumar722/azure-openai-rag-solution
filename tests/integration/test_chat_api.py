@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from core.config import Settings
 from httpx import ASGITransport, AsyncClient
+from models.search import EMBEDDING_DIMENSIONS
 
 from app import create_app
 
@@ -64,7 +65,7 @@ async def client(mock_settings):
     mock_openai = AsyncMock()
     mock_openai.chat.completions.create = AsyncMock(return_value=mock_stream_response)
     mock_openai.embeddings.create = AsyncMock(return_value=MagicMock(
-        data=[MagicMock(embedding=[0.1] * 3072)]
+        data=[MagicMock(embedding=[0.1] * EMBEDDING_DIMENSIONS)]
     ))
 
     mock_search_client = AsyncMock()

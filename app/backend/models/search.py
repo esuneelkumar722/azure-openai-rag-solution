@@ -1,5 +1,11 @@
 from pydantic import BaseModel
 
+# Dimensions produced by text-embedding-3-large.
+# The Azure AI Search vector field dimension is immutable after index creation —
+# changing this requires deleting and recreating both the main index and the
+# semantic cache index (rag-cache), then re-ingesting all documents.
+EMBEDDING_DIMENSIONS = 3072
+
 
 class IndexFields:
     """Azure AI Search index field names — single source of truth."""

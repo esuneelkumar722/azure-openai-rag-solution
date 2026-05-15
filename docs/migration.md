@@ -163,11 +163,21 @@ This points the alias back to the old index immediately. Do not delete the old i
 
 ## When to Migrate
 
-A migration is needed when any of the following change in `ingestion/indexer.py`:
+A migration is needed when any of the following change:
 - A new field is added to the index schema
 - A field is renamed or removed
 - The embedding model or vector dimensions change (requires re-embedding all chunks)
 - The HNSW algorithm configuration changes
+
+**Changing the embedding model or dimensions** affects three places that must all be updated together:
+
+| Location | What to change |
+|---|---|
+| `app/backend/models/search.py` | `EMBEDDING_DIMENSIONS` constant — single source of truth for all code |
+| Azure AI Search main index | Vector field dimension is immutable — delete and recreate the index, then re-ingest all documents |
+| Azure AI Search `rag-cache` index | Same — delete and recreate, the cache will warm up naturally |
+
+`indexer.py`, `semantic_cache.py`, and the integration tests all import `EMBEDDING_DIMENSIONS` from `models/search.py`. Updating that one constant is the only code change required. The critical operational step is deleting and recreating both indexes before running ingestion.
 
 A migration is **not** needed for:
 - Changes to ingestion pipeline logic that don't affect the index schema

@@ -37,11 +37,11 @@ from azure.search.documents.indexes.models import (
     VectorSearchProfile,
 )
 from azure.search.documents.models import VectorizedQuery
+from models.search import EMBEDDING_DIMENSIONS
 
 logger = logging.getLogger(__name__)
 
 _CACHE_INDEX = "rag-cache"
-_EMBEDDING_DIMS = 3072  # text-embedding-3-large dimensions
 
 
 @dataclass
@@ -103,7 +103,7 @@ class SemanticCache:
                 name="question_embedding",
                 type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
                 searchable=True,
-                vector_search_dimensions=_EMBEDDING_DIMS,
+                vector_search_dimensions=EMBEDDING_DIMENSIONS,
                 vector_search_profile_name="cache-hnsw-profile",
             ),
         ]
