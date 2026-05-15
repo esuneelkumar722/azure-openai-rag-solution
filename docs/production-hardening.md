@@ -821,7 +821,7 @@ _PATTERNS = [
     r"###\s*(end\s+of\s+)?(prompt|instructions|system)",
     r"</?system>",
     r"\[system\]",
-    # ... (14 patterns total)
+    # ... (16 patterns total)
 ]
 ```
 

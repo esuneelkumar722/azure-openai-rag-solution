@@ -26,7 +26,7 @@ Liveness probe — always 200 when the Python process is running.
 
 ```bash
 curl http://localhost:8000/health/live
-# {"status":"alive","version":"1.0.0"}
+# {"status":"alive","version":"0.1.0"}
 ```
 
 ### GET /health/ready
@@ -141,6 +141,7 @@ The core RAG endpoint. Streams a grounded answer as NDJSON (newline-delimited JS
 - `overrides.use_query_rewriting` — same pattern
 - `overrides.top_k` — chunks to retrieve (1–50, default 5)
 - `overrides.temperature` — GPT temperature (0.0–2.0, default 0.3)
+- `overrides.minimum_search_score` — minimum search score threshold (0.0–1.0, default 0.0). Chunks with a score below this value are discarded before context assembly. Useful for raising the bar when retrieval quality is low.
 
 **Response:** `Content-Type: application/x-ndjson`
 
@@ -153,7 +154,7 @@ Line 3: {"type":"delta","content":" Health Plus"}
 Line 4: {"type":"delta","content":" covers dental exams,"}
 ...
 Line N: {"type":"citations","citations":[{"id":"ecba37c7-2","title":"Benefit_Options.pdf","url":"https://storage.../Benefit_Options.pdf","snippet":"Northwind Health Plus includes dental exams...","relevance_pct":94}]}
-Line N+1: {"type":"usage","prompt_tokens":1247,"completion_tokens":312,"total_tokens":1559,"estimated_cost_usd":0.007814,"chunks_retrieved":5}
+Line N+1: {"type":"usage","prompt_tokens":1247,"completion_tokens":312,"total_tokens":1559,"estimated_cost_usd":0.009356,"chunks_retrieved":5}
 ```
 
 **Stream chunk types:**

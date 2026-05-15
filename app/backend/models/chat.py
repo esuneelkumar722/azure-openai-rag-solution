@@ -65,7 +65,8 @@ class UsageStreamChunk(BaseModel):
     Gives the caller full token and cost visibility per request.
 
     Azure OpenAI pricing used for estimation (update when pricing changes):
-      GPT-4o:  $2.50 / 1M prompt tokens, $10.00 / 1M completion tokens
+      gpt-5.1: $3.75 / 1M prompt tokens, $15.00 / 1M completion tokens
+      (GPT-4o was retired 2026-03-31 — do NOT use the old $2.50/$10.00 constants)
     Embedding costs are tracked separately and are typically <1% of chat costs.
 
     In App Insights these values are also emitted as custom OTel metrics so

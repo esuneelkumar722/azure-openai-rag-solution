@@ -194,7 +194,7 @@ When GPT generates a response, it produces tokens one at a time. Waiting for the
 {"type":"citations","citations":[{"title":"benefits.pdf","relevance_pct":94,"url":"..."}]}
 
 # Final line: Token usage and cost
-{"type":"usage","prompt_tokens":1247,"completion_tokens":312,"estimated_cost_usd":0.007814}
+{"type":"usage","prompt_tokens":1247,"completion_tokens":312,"estimated_cost_usd":0.009356}
 ```
 
 The frontend reads this stream line-by-line. The user sees the answer building character-by-character instead of waiting for the full response.

@@ -79,7 +79,7 @@ The `conftest.py` at the `tests/` root has a single `autouse` fixture that sets 
 | `test_content_safety.py` | `core/content_safety.py` | Threshold comparison at severities 2/4/6, text truncation at 10,000 character limit, fail-open on service error, fail-closed raises |
 | `test_context_budget.py` | `rag/context_budget.py` | Sources trimmed (lowest-scored first) when over token budget, history trimmed (oldest first), combined prompt stays within limit |
 | `test_document_parser.py` | `ingestion/document_parser.py` | Document Intelligence response parsing — tables converted to text, figure bounding boxes extracted, multi-page documents yield one `DocumentPage` per page |
-| `test_prompt_injection.py` | `core/prompt_injection.py` | All 14 injection pattern categories are blocked; false positive check verifies legitimate questions about "instructions", "systems", and "prompts" pass through |
+| `test_prompt_injection.py` | `core/prompt_injection.py` | All 16 injection pattern categories are blocked; false positive check verifies legitimate questions about "instructions", "systems", and "prompts" pass through |
 | `test_rate_limiter.py` | `core/rate_limiter.py` | JWT `oid` used as bucket key, fallback to client IP when no JWT, malformed JWT falls back gracefully, anonymous requests use IP |
 | `test_retriever.py` | `rag/retriever.py` | BM25 + vector query construction, OData ACL filter format, `top_k` override respected, semantic ranker toggle |
 
