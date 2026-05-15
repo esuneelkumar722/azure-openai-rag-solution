@@ -183,13 +183,50 @@ Open `http://localhost:5173` — the chat interface is ready.
 | **What Azure services?** | [Azure Services Reference](docs/azure-services.md) — every service: SKU, cost, official docs |
 | **Ingestion deep dive** | [Ingestion Pipeline](docs/ingestion.md) — all 4 ingestion paths, 6 pipeline steps |
 | **Query deep dive** | [Retrieval Pipeline](docs/retrieval.md) — question to grounded answer, every step with code |
-| **Enabling features** | [Feature Flags](docs/features.md) — all 17 flags: theory, code, enable, verify |
+| **Enabling features** | [Feature Flags](docs/features.md) — all 22 flags: theory, code, enable, verify |
+| **Advanced RAG techniques** | [Advanced RAG](docs/advanced-rag.md) — HyDE, CRAG, Multi-Query, Contextual Retrieval, Parent-Child: when and why |
 | **Production hardening** | [Production Hardening](docs/production-hardening.md) — rate limiting, context budget, content safety, semantic cache |
 | **Auth, groups & ACL** | [Authentication](docs/authentication.md) — JWT, app registrations (step-by-step), OIDC, ACL |
 | **Deploying to Azure** | [Deployment Guide](docs/deployment.md) — Terraform, CI/CD, OIDC bootstrap, rollback |
+| **CI/CD pipeline** | [CI/CD Pipeline](docs/cicd-pipeline.md) — 7-job workflow, OIDC bootstrap, feature flags, rollback |
+| **Frontend internals** | [Frontend Guide](docs/frontend.md) — React bootstrap, NDJSON streaming, i18n, component reference |
+| **Running tests** | [Testing Guide](docs/testing.md) — unit + integration tests, coverage, mock strategy, adding tests |
 | **Evaluating quality** | [Evaluation](docs/evaluation.md) — groundedness, relevance, adversarial safety |
 | **API endpoints** | [API Reference](docs/api-reference.md) — all 12 endpoints with curl examples |
 | **Something broken?** | [Troubleshooting](docs/troubleshooting.md) — every real error encountered with exact fixes |
+
+---
+
+## Recommended Reading Order
+
+Pick the path that matches why you are here.
+
+**I am new to RAG and want to understand what this system does**
+1. [Concepts](docs/concepts.md) — vocabulary and mental models
+2. [Getting Started](docs/getting-started.md) — run it locally
+3. [Codebase Guide](docs/codebase.md) — understand the code structure
+4. [Retrieval Pipeline](docs/retrieval.md) — how a question becomes a grounded answer
+
+**I want to enable advanced retrieval features (HyDE, CRAG, Multi-Query…)**
+1. [Feature Flags](docs/features.md) — every flag with configuration details
+2. [Advanced RAG](docs/advanced-rag.md) — why each technique exists and when to combine them
+3. [Ingestion Pipeline](docs/ingestion.md) — if enabling Contextual Retrieval or Parent-Child Chunking
+
+**I am deploying this to production**
+1. [Deployment Guide](docs/deployment.md) — Terraform, environment setup
+2. [CI/CD Pipeline](docs/cicd-pipeline.md) — OIDC bootstrap, the 7-job pipeline, feature flags in CI
+3. [Authentication](docs/authentication.md) — Entra ID, ACL, app registrations
+4. [Production Hardening](docs/production-hardening.md) — rate limiting, content safety, semantic cache
+
+**I want to evaluate or improve answer quality**
+1. [Evaluation](docs/evaluation.md) — groundedness, relevance, adversarial safety
+2. [Advanced RAG](docs/advanced-rag.md) — retrieval techniques that improve quality
+3. [Feature Flags](docs/features.md) — how to enable each improvement
+
+**I am contributing to the codebase**
+1. [Codebase Guide](docs/codebase.md) — entry point, lifespan, every module explained
+2. [Testing Guide](docs/testing.md) — running tests, mock strategy, adding new tests
+3. [Frontend Guide](docs/frontend.md) — React architecture, streaming protocol, component reference
 
 ---
 

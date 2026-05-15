@@ -77,6 +77,35 @@ Take a moment to look at the repository structure. The main areas you will work 
 
 ---
 
+## Alternative: Docker Compose (fastest local start)
+
+If you have Docker Desktop installed and have already run `terraform apply` (or have an existing `.env` from a previous run), you can skip Steps 2–7 and start the full application in a single command. Docker Compose builds and runs the exact same image that gets deployed to Azure Container Apps.
+
+```bash
+# From the project root (requires a populated .env file)
+docker compose up --build
+```
+
+This starts:
+- **Backend** on `http://localhost:8000` — the FastAPI server with all Python dependencies installed
+- **Frontend** on `http://localhost:5173` — the React/Vite dev server proxying `/v1/*` to the backend
+
+**When to use Docker Compose vs the manual steps below:**
+
+| Situation | Use |
+|---|---|
+| You have Docker Desktop and a working `.env` | Docker Compose — one command, matches production image |
+| First time setting up — no `.env` yet | Manual steps below — you need to run Terraform first to get `.env` values |
+| Active Python development (hot-reload) | Manual steps — `uvicorn --reload` gives instant feedback on code changes |
+| Testing the exact Docker image before deploying | Docker Compose — identical to what CI/CD pushes to ACR |
+
+**Requirements:**
+- Docker Desktop installed and running
+- A `.env` file populated with values from `terraform output` (Step 4 below)
+- If `AZURE_CLIENT_ID` is not set in `.env`, the container uses `DefaultAzureCredential` — this works when you have run `az login` locally and your account has the necessary role assignments
+
+---
+
 ## Step 2: Log in to Azure
 
 ```bash
