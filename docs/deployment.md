@@ -597,7 +597,7 @@ Add these to your `dev` GitHub Environment (Settings → Environments → dev �
 
 `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` are already present from the main CI setup — no duplication needed.
 
-**The OpenAI endpoint is NOT stored as a GitHub Variable.** The `evals/safety_evaluate.py` script resolves it at runtime via the Hub connection registry (`conn-openai`, registered by `infra/modules/ai_foundry/main.tf`). The Hub is the single source of truth for which model the audit targets — when the registered connection changes, the evaluation auto-follows without any workflow update.
+**The OpenAI endpoint is NOT stored as a GitHub Variable.** Both `evals/safety_evaluate.py` and `evals/evaluate.py` resolve it at runtime via the Hub connection registry (`conn-openai`, registered by `infra/modules/ai_foundry/main.tf`). The Hub is the single source of truth for which model the audit and quality gates target — when the registered connection changes, every evaluation auto-follows without any workflow update. The quality gate keeps an `AZURE_OPENAI_ENDPOINT` env-var fallback so it remains functional when `use_ai_project=false`.
 
 The workflow runs `evals/safety_evaluate.py --mode adversarial` using Azure AI Foundry's AdversarialSimulator to generate 50+ AI-crafted attack prompts. The report is saved as a pipeline artifact for 90 days.
 

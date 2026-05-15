@@ -595,7 +595,10 @@ jobs:
           cache: pip
 
       - name: Install evaluation dependencies
-        run: pip install "azure-ai-evaluation>=1.0.0" azure-identity httpx python-dotenv
+        # azure-ai-projects gives AIProjectClient.connections.get(), used by
+        # evaluate.py to resolve the judge model endpoint via the Hub when
+        # use_ai_project=true. Falls back to AZURE_OPENAI_ENDPOINT otherwise.
+        run: pip install "azure-ai-evaluation>=1.0.0" "azure-ai-projects>=1.0.0" azure-identity httpx python-dotenv
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -604,12 +607,17 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      # AZURE_OPENAI_ENDPOINT is preserved as a fallback for setups where
+      # use_ai_project=false (no Hub). When the project name is also set, the
+      # script prefers Hub discovery and only uses the env var if that fails.
       - name: Run evaluation gate
         env:
           AZURE_OPENAI_ENDPOINT: ${{ needs.terraform.outputs.openai_endpoint }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ needs.terraform.outputs.container_app_rg }}
+          AZURE_AI_PROJECT_NAME: ${{ needs.terraform.outputs.ai_project_name }}
         run: |
           python evals/evaluate.py \
             --endpoint "${{ needs.terraform.outputs.app_url }}" \

@@ -38,6 +38,59 @@ _RESULTS_FILE = Path(__file__).parent / "eval_results.jsonl"
 
 
 # ---------------------------------------------------------------------------
+# Hub-based endpoint resolution
+# ---------------------------------------------------------------------------
+# Prefers the AI Foundry Hub's conn-openai connection as the source of truth
+# for the judge model's endpoint. Falls back to AZURE_OPENAI_ENDPOINT when
+# use_ai_project=false (no Hub deployed) so the script remains usable in
+# minimal setups without AI Foundry.
+
+def resolve_judge_endpoint() -> str:
+    """
+    Returns the Azure OpenAI endpoint for the judge model.
+
+    Resolution order:
+      1. AI Foundry Hub conn-openai connection — when sub/RG/project env vars
+         are set (the case in CI). Single source of truth.
+      2. AZURE_OPENAI_ENDPOINT env var — fallback for setups without a Hub.
+
+    Note: only the endpoint is resolved here. The deployment name (which
+    specific model on that account) is a separate decision controlled by
+    AZURE_OPENAI_EVAL_DEPLOYMENT and is intentionally not Hub-managed.
+    """
+    sub_id = os.environ.get("AZURE_SUBSCRIPTION_ID")
+    rg = os.environ.get("AZURE_RESOURCE_GROUP")
+    project_name = os.environ.get("AZURE_AI_PROJECT_NAME")
+
+    if sub_id and rg and project_name:
+        try:
+            from azure.ai.projects import AIProjectClient
+            from azure.identity import DefaultAzureCredential
+
+            client = AIProjectClient(
+                subscription_id=sub_id,
+                resource_group_name=rg,
+                project_name=project_name,
+                credential=DefaultAzureCredential(),
+            )
+            conn = client.connections.get(
+                connection_name="conn-openai",
+                include_credentials=False,
+            )
+            endpoint = getattr(conn, "target", "") or getattr(conn, "endpoint_url", "")
+            if endpoint:
+                logger.info("Resolved judge endpoint via Hub 'conn-openai': %s", endpoint)
+                return endpoint
+        except Exception as exc:
+            logger.warning(
+                "Hub lookup failed (%s) — falling back to AZURE_OPENAI_ENDPOINT.",
+                exc,
+            )
+
+    return os.environ.get("AZURE_OPENAI_ENDPOINT", "")
+
+
+# ---------------------------------------------------------------------------
 # Step 1 — Collect live answers from the RAG endpoint
 # ---------------------------------------------------------------------------
 
@@ -214,7 +267,7 @@ def main():
     parser.add_argument(
         "--azure-openai-endpoint",
         default="",
-        help="Azure OpenAI endpoint for the evaluator judge model. Defaults to AZURE_OPENAI_ENDPOINT env var.",
+        help="Azure OpenAI endpoint for the judge model. Resolved automatically from the AI Foundry Hub 'conn-openai' connection when AZURE_AI_PROJECT_NAME is set; falls back to the AZURE_OPENAI_ENDPOINT env var.",
     )
     parser.add_argument(
         "--groundedness-threshold",
@@ -231,10 +284,13 @@ def main():
     args = parser.parse_args()
 
     if not args.azure_openai_endpoint:
-        import os
-        args.azure_openai_endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT", "")
+        args.azure_openai_endpoint = resolve_judge_endpoint()
     if not args.azure_openai_endpoint:
-        logger.error("Provide --azure-openai-endpoint or set AZURE_OPENAI_ENDPOINT env var.")
+        logger.error(
+            "Could not resolve the judge endpoint. Provide --azure-openai-endpoint, "
+            "set AZURE_OPENAI_ENDPOINT, or set AZURE_SUBSCRIPTION_ID, "
+            "AZURE_RESOURCE_GROUP, and AZURE_AI_PROJECT_NAME so Hub discovery can run."
+        )
         sys.exit(1)
 
     ground_truth = load_ground_truth()

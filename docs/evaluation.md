@@ -34,20 +34,22 @@ Add more questions as you index more documents. Better coverage leads to more re
 ### Running Quality Evaluation
 
 ```bash
-pip install "azure-ai-evaluation>=1.0.0"
+pip install "azure-ai-evaluation>=1.0.0" "azure-ai-projects>=1.0.0"
 
 # Local backend (python app/backend/main.py)
-python evals/evaluate.py \
-  --endpoint http://localhost:8000 \
-  --azure-openai-endpoint $AZURE_OPENAI_ENDPOINT
+# Set AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_AI_PROJECT_NAME
+# and the script auto-resolves the judge endpoint from the Hub's conn-openai
+# connection. Falls back to AZURE_OPENAI_ENDPOINT when no Hub is deployed.
+python evals/evaluate.py --endpoint http://localhost:8000
 
 # Against deployed app with CI thresholds
 python evals/evaluate.py \
   --endpoint https://ca-aoairag-dev....azurecontainerapps.io \
-  --azure-openai-endpoint $AZURE_OPENAI_ENDPOINT \
   --groundedness-threshold 0.70 \
   --relevance-threshold 0.70
 ```
+
+**Judge endpoint resolution:** the script prefers the AI Foundry Hub `conn-openai` connection when the project identifiers are present, so the Hub remains the single source of truth for which OpenAI account hosts the judge. The legacy `--azure-openai-endpoint` flag and `AZURE_OPENAI_ENDPOINT` env var are still honored as a fallback for setups without a Hub (`use_ai_project=false`).
 
 `evaluate.py` exits with code 0 when all thresholds are met and code 1 when any score falls below its threshold. This exit code is what the CI evaluation gate uses to pass or fail the pipeline.
 

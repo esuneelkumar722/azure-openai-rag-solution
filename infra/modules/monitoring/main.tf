@@ -33,7 +33,7 @@ resource "azurerm_monitor_diagnostic_setting" "openai" {
 
   enabled_log { category = "Audit" }
   enabled_log { category = "RequestResponse" }
-  metric { category = "AllMetrics" }
+  enabled_metric { category = "AllMetrics" }
 }
 
 resource "azurerm_monitor_diagnostic_setting" "search" {
@@ -43,7 +43,7 @@ resource "azurerm_monitor_diagnostic_setting" "search" {
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
 
   enabled_log { category = "OperationLogs" }
-  metric { category = "AllMetrics" }
+  enabled_metric { category = "AllMetrics" }
 }
 
 resource "azurerm_monitor_diagnostic_setting" "storage_blob" {
@@ -55,7 +55,7 @@ resource "azurerm_monitor_diagnostic_setting" "storage_blob" {
   enabled_log { category = "StorageRead" }
   enabled_log { category = "StorageWrite" }
   enabled_log { category = "StorageDelete" }
-  metric { category = "Transaction" }
+  enabled_metric { category = "Transaction" }
 }
 
 resource "azurerm_monitor_diagnostic_setting" "document_intelligence" {
@@ -82,7 +82,6 @@ resource "azurerm_monitor_diagnostic_setting" "cosmos" {
 
 # Redis diagnostic setting — provisioned only when use_redis_rate_limit=true.
 # Basic C0 has no log categories; only metrics are available for this tier.
-# enabled_metric is the non-deprecated replacement for the metric block in azurerm 4.x.
 resource "azurerm_monitor_diagnostic_setting" "redis" {
   count                      = var.redis_account_id != "" ? 1 : 0
   name                       = "diag-redis"
