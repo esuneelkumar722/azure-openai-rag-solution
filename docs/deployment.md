@@ -104,7 +104,8 @@ infra/
     ├── speech/                 Azure Speech Service (optional — use_speech_output_azure)
     ├── cosmos/                 Cosmos DB (optional — use_chat_history_cosmos)
     ├── ai_foundry/             AI Foundry Hub + Project (optional — use_ai_project)
-    └── network/                VNet + Private Endpoints (optional — use_private_endpoints)
+    ├── network/                VNet + Private Endpoints (optional — use_private_endpoints)
+    └── alerts/                 Azure Monitor action group + metric alerts
 ```
 
 ### How `locals-app-env.tf` Works

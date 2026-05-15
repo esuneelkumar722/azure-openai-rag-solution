@@ -1120,6 +1120,58 @@ conversation_ttl_seconds = 7776000  # 90 days
 
 Items older than the TTL are automatically cleaned up by Cosmos DB. This prevents unbounded growth while keeping conversations accessible for evaluation and audit.
 
+### Azure Monitor Alerts
+
+Diagnostic settings ship logs and metrics to Log Analytics, but observability without alerting is half-finished — somebody still has to be paged when something breaks. The `alerts` module provisions a single Action Group plus a focused set of Metric Alerts on the services that actually fail in production.
+
+```hcl
+# infra/modules/alerts/ — wired automatically from infra/main.tf
+module "alerts" { ... }
+```
+
+**Component model:**
+
+```
+Metric / threshold (the trigger)
+       |
+       v
+Metric Alert (the rule: severity, frequency, window)
+       |
+       v
+Action Group (the destination: email + optional webhook)
+       |
+       v
+Recipients (email inbox, Slack, Teams, PagerDuty)
+```
+
+One Action Group; every alert points at it. Add a new alert later by writing one resource block; the routing stays unchanged.
+
+**Configured alerts:**
+
+| Alert | Severity | Trigger | Why it matters |
+| --- | --- | --- | --- |
+| `alert-cosmos-throttling` | Error | Cosmos `TotalRequests` with `StatusCode=429` > 5 in 5 min | Serverless RU ceiling hit or hot partition; user-visible chat-history failures |
+| `alert-search-throttling` | Error | `ThrottledSearchQueriesPercentage` > 5% over 5 min | Search SKU undersized for current query load |
+| `alert-openai-server-errors` | Error | `AzureOpenAIRequests` with `StatusCode=5xx` > 10 in 5 min | Quota exhaustion, regional outage, deployment misconfigured |
+| `alert-containerapp-restarts` | Critical | Backend `Restarts` > 3 in 10 min | Startup crash, OOM, readiness probe misconfigured |
+| `alert-containerapp-5xx` | Error | Backend HTTP 5xx > 5 in 5 min | App is up but degrading — catches the case the restart alert misses |
+| `alert-storage-queue-depth` | Critical | Queue `QueueMessageCount` average > 0 over 15 min | Ingestion DLQ is filling — documents are failing to index |
+
+**Configuration:**
+
+```hcl
+# terraform.tfvars — email-only (free, simplest)
+alert_email_addresses = ["ops@yourcompany.com"]
+
+# terraform.tfvars — email plus Slack/Teams/PagerDuty webhook
+alert_email_addresses = ["ops@yourcompany.com"]
+alert_webhook_url     = "https://hooks.slack.com/services/T0000/B0000/XXXX"
+```
+
+Leaving both empty creates the Action Group with no receivers — the alerts still evaluate and appear in the Azure portal, you just don't get notified. Useful when you first deploy and want to confirm the rules fire before wiring up a destination.
+
+**Extending to PagerDuty:** add the PagerDuty Events API URL to `alert_webhook_url`. PagerDuty's incoming-event webhook accepts Azure's common alert schema directly, so no transformation Logic App is required. Add severity-based routing by mapping individual alerts to separate Action Groups once you need on-call rotation.
+
 ### Diagnostic Settings
 
 Platform logs from all Azure services are shipped to the Log Analytics workspace. The monitoring module provisions a diagnostic setting for each service that is deployed. Conditional settings (Cosmos, Redis) are created only when the corresponding feature flag is on — Terraform uses `count = var.X != "" ? 1 : 0` so no manual cleanup is required when a flag is toggled off.
@@ -1290,6 +1342,7 @@ The pre-release adversarial workflow (`safety_adversarial.yml`) uses the same OI
 | Cosmos continuous backup | Default periodic backup only retains 8 hours at 4-hour granularity | `infra/modules/cosmos/main.tf` | `backup { type="Continuous", tier="Continuous7Days" }` (no extra cost) |
 | Key Vault network firewall | Vault reachable from public internet by default | `infra/modules/ai_foundry/main.tf` | `network_acls { default_action="Deny", bypass="AzureServices" }` |
 | ACR untagged manifest purge | Orphaned image layers accumulate forever | `.github/workflows/acr_cleanup.yml` | Weekly `acr purge --untagged --ago 7d` — tagged images preserved for rollback |
+| Azure Monitor alerts | Diagnostic logs shipped but no one paged on failure | `infra/modules/alerts/` | One action group + 6 metric alerts (Cosmos, Search, OpenAI, Container App, queue depth) |
 | Diagnostic settings (deprecated metric blocks) | `metric` block deprecated in azurerm 4.x | `infra/modules/monitoring/main.tf` | All resources use `enabled_metric` |
 | Dependency vulnerability scan | Known CVEs in Python packages | `.github/workflows/ci.yml` (pip-audit) | Always on |
 | Dockerfile HEALTHCHECK | No Docker-native health status | `app/backend/Dockerfile` | Always on |

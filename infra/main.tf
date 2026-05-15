@@ -432,3 +432,30 @@ resource "azurerm_role_assignment" "ai_foundry_openai" {
   role_definition_name = "Cognitive Services OpenAI User"
   principal_id         = module.ai_foundry[0].hub_principal_id
 }
+
+# ============================================================
+# Azure Monitor alerts
+# One action group plus a focused set of metric alerts on the services that
+# actually fail in production (Cosmos throttling, OpenAI errors, Container
+# App restarts, Search throttling, ingestion DLQ depth). Each alert is
+# conditional on its target resource ID so disabled feature flags do not
+# create alerts that have nothing to monitor.
+# ============================================================
+module "alerts" {
+  source = "./modules/alerts"
+
+  resource_group_name = azurerm_resource_group.main.name
+  resource_group_id   = azurerm_resource_group.main.id
+  location            = var.location
+  action_group_name   = local.names.action_group
+  tags                = local.tags
+
+  alert_email_addresses = var.alert_email_addresses
+  alert_webhook_url     = var.alert_webhook_url
+
+  openai_account_id  = module.openai.account_id
+  search_service_id  = module.search.search_service_id
+  container_app_id   = module.container_apps.app_id
+  cosmos_account_id  = try(module.cosmos[0].cosmos_account_id, "")
+  storage_account_id = module.storage.storage_account_id
+}

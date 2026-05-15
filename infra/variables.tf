@@ -66,6 +66,20 @@ variable "openai_api_version" {
   description = "Azure OpenAI REST API version used by the application. Update here to roll across all environments without a code change."
 }
 
+# --- Monitoring alerts ---
+variable "alert_email_addresses" {
+  type        = list(string)
+  default     = []
+  description = "Email addresses notified when an Azure Monitor alert fires. Empty disables email notifications (use webhook only)."
+}
+
+variable "alert_webhook_url" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "Optional webhook URL for Slack, Teams, PagerDuty, or any custom HTTPS endpoint. Empty disables webhook notifications."
+}
+
 variable "openai_embedding_model" {
   type    = string
   default = "text-embedding-3-large"

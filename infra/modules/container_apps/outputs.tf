@@ -7,6 +7,11 @@ output "app_name" {
   description = "Name of the backend Container App."
 }
 
+output "app_id" {
+  value       = azurerm_container_app.backend.id
+  description = "Resource ID of the backend Container App — used to scope Azure Monitor alerts."
+}
+
 output "environment_id" {
   value       = azurerm_container_app_environment.main.id
   description = "Shared by the web app and ingestion job — both run in the same environment."

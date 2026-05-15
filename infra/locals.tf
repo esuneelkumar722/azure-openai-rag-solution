@@ -28,6 +28,8 @@ locals {
     redis                 = "redis-${var.project_name}-${var.environment}-${local.token}"
     # VNet name (only used when use_private_endpoints = true)
     vnet                  = "vnet-${var.project_name}-${var.environment}"
+    # Action group for Azure Monitor alerts (max 12 chars for short_name).
+    action_group          = "ag-${var.project_name}-${var.environment}"
   }
 
   tags = {

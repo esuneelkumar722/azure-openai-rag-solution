@@ -527,7 +527,35 @@ Optional services (marked *):
   AI Foundry               → adversarial safety evaluation
   VNet + Private Endpoints → network isolation for OpenAI, Search, Storage
   Diagnostic Settings      → platform logs from OpenAI, Search, Storage → Log Analytics
+  Azure Monitor Alerts     → action group + 6 metric alerts on failure conditions
 ```
+
+---
+
+### Azure Monitor (alerts)
+
+**What it does in this project:**
+
+- Watches metrics from Cosmos, AI Search, OpenAI, Container App, and Storage for failure conditions
+- Routes alerts through one shared Action Group to email recipients and/or an optional webhook (Slack, Teams, PagerDuty)
+- Sits on top of the same diagnostic settings that already ship logs to Log Analytics — alerts evaluate Azure-native metrics, not Log Analytics queries, so there is no per-evaluation cost
+
+**Resources created:**
+
+1. **Action Group** (`azurerm_monitor_action_group`): the destination — fan-outs to all configured email recipients and the webhook URL when an alert fires
+2. **Six Metric Alerts** (`azurerm_monitor_metric_alert`):
+   - Cosmos 429 throttling
+   - AI Search query throttling percentage
+   - Azure OpenAI 5xx errors
+   - Container App replica restart spikes
+   - Container App HTTP 5xx response rate
+   - Storage queue depth (catches ingestion DLQ accumulation)
+
+Each alert is conditional on its target resource ID being non-empty, so disabled feature-flagged services (Cosmos when `use_chat_history_cosmos=false`) simply skip alert creation.
+
+**Terraform module:** `infra/modules/alerts/`
+
+**Cost:** Metric alerts cost ~$0.10 per alert per month (for the standard 1-minute evaluation rate). With 6 alerts, this is ~$0.60/month. Email notifications are free; webhook notifications are free.
 
 ---
 
