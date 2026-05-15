@@ -534,7 +534,9 @@ jobs:
           cache: pip
 
       - name: Install evaluation dependencies
-        run: pip install "azure-ai-evaluation>=1.0.0" azure-identity httpx python-dotenv
+        # azure-ai-projects is required for AIProjectClient.connections.get(),
+        # which safety_evaluate.py uses to resolve the OpenAI endpoint via the Hub.
+        run: pip install "azure-ai-evaluation>=1.0.0" "azure-ai-projects>=1.0.0" azure-identity httpx python-dotenv
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -543,10 +545,12 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      # The safety script resolves the OpenAI endpoint from the AI Foundry Hub
+      # connection registry (conn-openai), so AZURE_OPENAI_ENDPOINT and
+      # AZURE_OPENAI_CHAT_DEPLOYMENT are intentionally absent — the Hub is the
+      # single source of truth for the model the audit targets.
       - name: Run safety gate
         env:
-          AZURE_OPENAI_ENDPOINT: ${{ needs.terraform.outputs.openai_endpoint }}
-          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ needs.terraform.outputs.openai_deployment }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}

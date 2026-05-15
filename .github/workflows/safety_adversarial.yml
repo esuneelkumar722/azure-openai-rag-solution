@@ -15,10 +15,13 @@ name: Safety — Adversarial Audit
 #   AZURE_CLIENT_ID          — managed identity client ID (OIDC subject)
 #   AZURE_TENANT_ID          — Entra ID tenant ID
 #   AZURE_SUBSCRIPTION_ID    — Azure subscription ID
-#   AZURE_OPENAI_ENDPOINT    — Azure OpenAI resource endpoint URL
-#   AZURE_OPENAI_DEPLOYMENT  — chat model deployment name
 #   AZURE_RESOURCE_GROUP     — resource group containing the AI Foundry project
-#   AZURE_AI_PROJECT_NAME    — AI Foundry project name (empty when use_ai_project=false)
+#   AZURE_AI_PROJECT_NAME    — AI Foundry project name (required: use_ai_project=true)
+#
+# AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT are intentionally NOT here.
+# The evaluation script resolves the OpenAI endpoint at runtime via the Hub
+# connection registry (conn-openai), so the Hub is the single source of truth
+# for which model the audit targets.
 
 on:
   workflow_dispatch:
@@ -71,13 +74,13 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      # All values come from GitHub Variables (non-sensitive resource identifiers).
-      # The OIDC session obtained above grants the managed identity permission to
-      # call OpenAI and AI Foundry — no API keys or connection strings needed.
+      # Project identifiers come from GitHub Variables.
+      # The OpenAI endpoint is NOT passed here — the script resolves it from the
+      # Hub connection registry at runtime (Hub > conn-openai). The OIDC session
+      # above grants the managed identity permission to call AI Foundry and the
+      # OpenAI deployment registered as the connection target.
       - name: Run adversarial safety evaluation
         env:
-          AZURE_OPENAI_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT }}
-          AZURE_OPENAI_CHAT_DEPLOYMENT: ${{ vars.AZURE_OPENAI_DEPLOYMENT }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           AZURE_AI_PROJECT_NAME: ${{ vars.AZURE_AI_PROJECT_NAME }}

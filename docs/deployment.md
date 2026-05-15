@@ -592,12 +592,12 @@ Add these to your `dev` GitHub Environment (Settings → Environments → dev �
 
 | Variable | How to get the value |
 | --- | --- |
-| `AZURE_OPENAI_ENDPOINT` | `terraform output -raw openai_endpoint` |
-| `AZURE_OPENAI_DEPLOYMENT` | `terraform output -raw openai_chat_deployment` |
 | `AZURE_RESOURCE_GROUP` | `terraform output -raw resource_group_name` |
 | `AZURE_AI_PROJECT_NAME` | `terraform output -raw ai_project_name` |
 
 `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` are already present from the main CI setup — no duplication needed.
+
+**The OpenAI endpoint is NOT stored as a GitHub Variable.** The `evals/safety_evaluate.py` script resolves it at runtime via the Hub connection registry (`conn-openai`, registered by `infra/modules/ai_foundry/main.tf`). The Hub is the single source of truth for which model the audit targets — when the registered connection changes, the evaluation auto-follows without any workflow update.
 
 The workflow runs `evals/safety_evaluate.py --mode adversarial` using Azure AI Foundry's AdversarialSimulator to generate 50+ AI-crafted attack prompts. The report is saved as a pipeline artifact for 90 days.
 

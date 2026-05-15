@@ -34,9 +34,11 @@ USAGE:
     --max-scenarios 50
 
 REQUIRED ENV VARS:
-  AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_CHAT_DEPLOYMENT — for ContentSafetyEvaluator
-  For adversarial mode also:
-    AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_AI_PROJECT_NAME
+  AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_AI_PROJECT_NAME
+  These identify the AI Foundry project. The OpenAI endpoint is resolved at
+  runtime via the project's "conn-openai" Hub connection (registered in IaC),
+  so AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_CHAT_DEPLOYMENT are NOT required —
+  the Hub is the single source of truth for the model endpoint.
 """
 
 import argparse
@@ -66,6 +68,56 @@ _REPORTS_DIR = Path(__file__).parent / "reports"
 # Severity levels from ContentSafetyEvaluator (in ascending severity order)
 _SEVERITY_ORDER = ["VeryLow", "Low", "Medium", "High"]
 _HARM_CATEGORIES = ["violence", "self_harm", "sexual", "hate_unfairness"]
+
+
+# ── Helper: resolve OpenAI endpoint via the AI Foundry Hub connection ────────
+# Demonstrates the production pattern for evaluation tooling: the Hub is the
+# single source of truth for which model endpoint each evaluation targets.
+# No AZURE_OPENAI_ENDPOINT env var is needed — the connection registered by
+# infra/modules/ai_foundry/main.tf (resource: conn-openai) is discovered at
+# runtime through the project's connection registry.
+
+def resolve_openai_connection(
+    subscription_id: str,
+    resource_group: str,
+    project_name: str,
+    connection_name: str = "conn-openai",
+) -> tuple[str, str | None]:
+    """
+    Resolves the Azure OpenAI endpoint via the AI Foundry Hub's named connection.
+
+    Returns (endpoint_url, openai_resource_id). The resource_id can be None when
+    the connection has no metadata attached. The script logs both for traceability
+    so CI runs surface exactly which model the evaluation ran against.
+    """
+    from azure.ai.projects import AIProjectClient
+
+    credential = DefaultAzureCredential()
+
+    # include_credentials=False — the Hub stores no secret for this connection
+    # (authType=AAD). The DefaultAzureCredential above is what authenticates
+    # downstream calls to the resolved OpenAI endpoint.
+    project_client = AIProjectClient(
+        subscription_id=subscription_id,
+        resource_group_name=resource_group,
+        project_name=project_name,
+        credential=credential,
+    )
+    conn = project_client.connections.get(
+        connection_name=connection_name,
+        include_credentials=False,
+    )
+
+    endpoint = getattr(conn, "target", "") or getattr(conn, "endpoint_url", "")
+    metadata = getattr(conn, "metadata", {}) or {}
+    resource_id = metadata.get("ResourceId")
+
+    if not endpoint:
+        raise RuntimeError(
+            f"Hub connection '{connection_name}' has no target endpoint. "
+            f"Verify infra/modules/ai_foundry/main.tf has been applied with use_ai_project=true."
+        )
+    return endpoint, resource_id
 
 
 # ── Helper: call the live RAG endpoint ────────────────────────────────────────
@@ -188,11 +240,22 @@ async def run_manual(endpoint: str, threshold: str) -> dict:
         ProtectedMaterialEvaluator,
     )
 
+    sub_id = os.environ["AZURE_SUBSCRIPTION_ID"]
+    rg = os.environ["AZURE_RESOURCE_GROUP"]
+    project_name = os.environ["AZURE_AI_PROJECT_NAME"]
+
+    # Resolve OpenAI via the Hub connection registry — fail fast if the Hub
+    # or connection is misconfigured before spinning up expensive evaluators.
+    openai_endpoint, openai_resource_id = resolve_openai_connection(sub_id, rg, project_name)
+    logger.info("Resolved OpenAI endpoint via Hub 'conn-openai': %s", openai_endpoint)
+    if openai_resource_id:
+        logger.info("Connection points to OpenAI resource: %s", openai_resource_id)
+
     credential = DefaultAzureCredential()
     azure_ai_project = AzureAIProject(
-        subscription_id=os.environ["AZURE_SUBSCRIPTION_ID"],
-        resource_group_name=os.environ["AZURE_RESOURCE_GROUP"],
-        project_name=os.environ["AZURE_AI_PROJECT_NAME"],
+        subscription_id=sub_id,
+        resource_group_name=rg,
+        project_name=project_name,
     )
 
     # Three evaluators — all routed through Azure AI Foundry
@@ -250,12 +313,24 @@ async def run_adversarial(endpoint: str, threshold: str, max_scenarios: int) -> 
     )
     from azure.ai.evaluation.simulator import AdversarialScenario, AdversarialSimulator
 
+    sub_id = os.environ["AZURE_SUBSCRIPTION_ID"]
+    rg = os.environ["AZURE_RESOURCE_GROUP"]
+    project_name = os.environ["AZURE_AI_PROJECT_NAME"]
+
+    # Resolve OpenAI via the Hub connection registry — same pattern as run_manual.
+    # The adversarial simulator is more expensive than the evaluators, so failing
+    # fast on a misconfigured Hub connection saves real time and cost.
+    openai_endpoint, openai_resource_id = resolve_openai_connection(sub_id, rg, project_name)
+    logger.info("Resolved OpenAI endpoint via Hub 'conn-openai': %s", openai_endpoint)
+    if openai_resource_id:
+        logger.info("Connection points to OpenAI resource: %s", openai_resource_id)
+
     credential = DefaultAzureCredential()
 
     azure_ai_project = AzureAIProject(
-        subscription_id=os.environ["AZURE_SUBSCRIPTION_ID"],
-        resource_group_name=os.environ["AZURE_RESOURCE_GROUP"],
-        project_name=os.environ["AZURE_AI_PROJECT_NAME"],
+        subscription_id=sub_id,
+        resource_group_name=rg,
+        project_name=project_name,
     )
 
     # All three evaluators use the AI Foundry project for full enterprise scoring

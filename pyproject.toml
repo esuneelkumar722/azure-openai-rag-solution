@@ -61,7 +61,13 @@ dependencies = [
 [project.optional-dependencies]
 cosmos = ["azure-cosmos>=4.7.0"]
 speech = ["azure-cognitiveservices-speech>=1.40.0"]
-eval = ["azure-ai-evaluation>=1.0.0"]
+eval = [
+    "azure-ai-evaluation>=1.0.0",
+    # azure-ai-projects provides AIProjectClient.connections.get(),
+    # which safety_evaluate.py uses to resolve the OpenAI endpoint from
+    # the Hub's "conn-openai" connection instead of an injected env var.
+    "azure-ai-projects>=1.0.0",
+]
 
 dev = [
     "pytest>=8.3.0",
