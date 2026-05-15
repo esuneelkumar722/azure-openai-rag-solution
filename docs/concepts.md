@@ -248,7 +248,7 @@ This approach means:
 
 Feature flags are defined in `core/config.py` using Pydantic Settings. Changing a flag in `terraform.tfvars` automatically updates the Container App's environment variables via `infra/locals-app-env.tf`.
 
-→ See [Feature Flags Reference](features.md) for all 17 flags with detailed explanations.
+→ See [Feature Flags Reference](features.md) for all 18 flags with detailed explanations.
 
 ---
 

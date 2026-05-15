@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.1.0] - 2026-05-15
+
 ### Added
 - Initial open-source release of the Azure OpenAI RAG Solution
 - Full RAG pipeline with 11-step orchestration (query rewriting, retrieval, grounded generation, citations)

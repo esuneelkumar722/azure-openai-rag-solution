@@ -100,10 +100,13 @@ cd infra && terraform init && terraform apply
 # 2. Configure your environment
 cp .env.sample .env   # fill in values from terraform output
 
-# 3. Index your documents
-cd ../app/backend && python prepdocs.py --dir ../../data/
+# 3. Install Python dependencies
+pip install -e ".[dev]"
 
-# 4. Start the application
+# 4. Index your documents
+cd app/backend && python prepdocs.py --dir ../../data/
+
+# 5. Start the application
 python main.py                              # API server on :8000
 cd ../frontend && npm install && npm run dev  # UI on :5173
 ```
@@ -163,7 +166,7 @@ Open `http://localhost:5173` — the chat interface is ready.
 - Pre-release adversarial audit: Azure AI Foundry AdversarialSimulator generates 50-100 AI-crafted attack prompts
 
 **CI/CD:**
-- 6-job GitHub Actions pipeline (manual trigger): quality gates → terraform → build → deploy → safety gate
+- 7-job GitHub Actions pipeline (manual trigger): quality gates → terraform → build → deploy → safety gate + eval gate
 - Choose environment (dev/prod) and action (apply/destroy) at trigger time
 - GitHub OIDC authentication — zero client secrets, no app registration required
 - Only 3 GitHub Variables needed (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`) — set once, never change
@@ -183,7 +186,10 @@ Open `http://localhost:5173` — the chat interface is ready.
 | **What Azure services?** | [Azure Services Reference](docs/azure-services.md) — every service: SKU, cost, official docs |
 | **Ingestion deep dive** | [Ingestion Pipeline](docs/ingestion.md) — all 4 ingestion paths, 6 pipeline steps |
 | **Query deep dive** | [Retrieval Pipeline](docs/retrieval.md) — question to grounded answer, every step with code |
-| **Enabling features** | [Feature Flags](docs/features.md) — all 22 flags: theory, code, enable, verify |
+| **Enabling features** | [Feature Flags](docs/features.md) — all 18 flags: theory, code, enable, verify |
+| **Architectural decisions** | [Decisions (ADRs)](docs/decisions.md) — why Container Apps, why text-embedding-3-large, why slowapi, etc. |
+| **Cost estimates** | [Cost Reference](docs/cost.md) — monthly cost for dev / prod / hardened deployments |
+| **Search index migration** | [Index Migration Guide](docs/migration.md) — blue-green schema changes with zero downtime via aliases |
 | **Advanced RAG techniques** | [Advanced RAG](docs/advanced-rag.md) — HyDE, CRAG, Multi-Query, Contextual Retrieval, Parent-Child: when and why |
 | **Production hardening** | [Production Hardening](docs/production-hardening.md) — rate limiting, context budget, content safety, semantic cache |
 | **Auth, groups & ACL** | [Authentication](docs/authentication.md) — JWT, app registrations (step-by-step), OIDC, ACL |
@@ -253,11 +259,14 @@ azure-openai-rag-solution/
 │   │   │   ├── azure_clients.py   Lifespan: creates Azure clients on startup
 │   │   │   ├── authentication.py  JWT validation + UserContext
 │   │   │   ├── rate_limiter.py    Per-user rate limiting (slowapi + JWT oid)
-│   │   │   └── content_safety.py  Azure AI Content Safety check_text()
+│   │   │   ├── content_safety.py  Azure AI Content Safety check_text()
+│   │   │   ├── prompt_injection.py  Pattern-based injection detection (zero-cost)
+│   │   │   └── correlation.py     X-Request-ID middleware (trace linkage to App Insights)
 │   │   ├── ingestion/
 │   │   │   ├── pipeline.py   Orchestrator — runs all 6 steps
 │   │   │   ├── document_parser.py  Azure Doc Intelligence wrapper
 │   │   │   ├── chunker.py    Token-aware text splitting
+│   │   │   ├── contextualizer.py  Contextual Retrieval (per-chunk context generation)
 │   │   │   ├── embedder.py   Batch embedding with retry
 │   │   │   ├── indexer.py    Azure AI Search schema + upsert
 │   │   │   ├── blob_manager.py  Blob Storage operations
@@ -273,6 +282,9 @@ azure-openai-rag-solution/
 │   │   │   ├── query_rewriter.py Multi-turn query rewriting
 │   │   │   ├── context_budget.py Token budget manager (tiktoken)
 │   │   │   ├── semantic_cache.py Semantic response cache (AI Search)
+│   │   │   ├── hyde.py           HyDE — Hypothetical Document Embedding
+│   │   │   ├── multi_query.py    Multi-Query expansion with RRF fusion
+│   │   │   ├── crag.py           Corrective RAG relevance gate
 │   │   │   └── prompts/          Jinja2 templates
 │   │   │       ├── system.jinja2        Grounding prompt
 │   │   │       └── query_rewrite.jinja2 Rewriting prompt
@@ -302,6 +314,10 @@ azure-openai-rag-solution/
 │   │   ├── container_apps/   Web app + federated OIDC credential
 │   │   ├── ingestion_job/    Container Apps Job + Event Grid + Queue
 │   │   ├── monitoring/       Log Analytics + App Insights
+│   │   ├── alerts/           Action groups + metric alerts (Azure Monitor)
+│   │   ├── network/          VNet + subnets + private endpoints (optional)
+│   │   ├── redis/            Azure Cache for Redis — rate limiter backend (optional)
+│   │   ├── speech/           Azure Speech service for TTS (optional)
 │   │   ├── cosmos/           Cosmos DB (optional)
 │   │   ├── content_safety/   Azure AI Content Safety (optional)
 │   │   └── ai_foundry/       AI Foundry Hub + Project (optional)
@@ -317,12 +333,13 @@ azure-openai-rag-solution/
 ├── scripts/
 │   └── setup_vectorization.py  Creates AI Search Indexer + Skillset
 ├── tests/
-│   ├── unit/                 14 unit tests (no Azure needed)
-│   └── integration/          5 integration tests (mocked Azure clients)
+│   ├── unit/                 Unit tests across 8 modules (no Azure needed)
+│   └── integration/          Integration tests (mocked Azure clients)
 ├── data/                     Sample documents for testing
 ├── .github/workflows/
-│   ├── ci.yml                6-job CI/CD pipeline
-│   └── safety_adversarial.yml  Manual pre-release safety audit
+│   ├── ci.yml                7-job CI/CD pipeline
+│   ├── safety_adversarial.yml  Manual pre-release safety audit
+│   └── acr_cleanup.yml       Weekly ACR untagged-manifest purge
 ├── .env.sample               All environment variables documented
 ├── pyrightconfig.json        Python type checker config (import resolution)
 ├── Makefile                  Common commands (make build, make deploy, etc.)

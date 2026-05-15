@@ -1,6 +1,19 @@
 # Feature Flags Reference
 
-This system is built around the principle that every optional capability should be independently toggleable without changing code. All 17 feature flags plus the `ENVIRONMENT` setting are environment variables read by `core/config.py` at startup.
+This system is built around the principle that every optional capability should be independently toggleable without changing code. All 18 feature flags plus the `ENVIRONMENT` setting are environment variables read by `core/config.py` at startup.
+
+## Contents
+
+- [Core Search Flags](#core-search-flags-on-by-default) — `USE_VECTORS`, `USE_SEMANTIC_RANKER`, `USE_QUERY_REWRITING`
+- [Authentication Flags](#authentication-flags-off-by-default) — `USE_AUTHENTICATION`, `ENFORCE_ACCESS_CONTROL`, `ENABLE_UNAUTHENTICATED_ACCESS`
+- [User Feature Flags](#user-feature-flags) — `USE_USER_UPLOAD`, `USE_CHAT_HISTORY_COSMOS`
+- [Multimodal Flag](#multimodal-flag) — `USE_MULTIMODAL`
+- [Speech & UI Flags](#speech--ui-flags) — `USE_SPEECH_INPUT`, `USE_SPEECH_OUTPUT`, `USE_LANGUAGE_PICKER`
+- [Infrastructure Flags](#infrastructure-flags) — `USE_INTEGRATED_VECTORIZATION`, `USE_APPLICATION_INSIGHTS`
+- [Security Features](#security-features) — `USE_PROMPT_INJECTION_DETECTION`, `USE_CONTENT_SAFETY`
+- [Production Safety Flags](#production-safety-flags) — `USE_SEMANTIC_CACHE` and others
+- [Advanced RAG Features](#advanced-rag-features) — HyDE, CRAG, Multi-Query, Contextual Retrieval, Parent-Child
+- [Complete Flag Reference](#complete-flag-reference) — single table
 
 **How flags flow from Terraform to the running application:**
 
@@ -605,7 +618,7 @@ Check Application Insights logs for `"Semantic cache HIT"` entries to monitor ca
 
 ## Complete Flag Reference
 
-All 17 flags at a glance — the defaults let the application run with just the core Azure services.
+All 18 flags at a glance — the defaults let the application run with just the core Azure services.
 
 | Flag | Default | Category | Brief description |
 |------|---------|----------|------------------|

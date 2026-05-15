@@ -143,6 +143,99 @@ When adding a new Python dependency:
 2. Add the same version constraint to `requirements.txt`
 3. If it's an optional feature dependency, add it to the correct `[project.optional-dependencies]` group
 
+## Cutting a Release
+
+Releases follow [Semantic Versioning](https://semver.org/) (MAJOR.MINOR.PATCH) and are documented in `CHANGELOG.md` following the [Keep a Changelog](https://keepachangelog.com/) format.
+
+### When to cut a release
+
+- **Patch** (`v0.1.1`) — bug fixes only, no new features
+- **Minor** (`v0.2.0`) — new features, backward-compatible
+- **Major** (`v1.0.0`) — breaking changes (API changes, config changes, schema changes requiring migration)
+
+### Release process
+
+**1. Update CHANGELOG.md**
+
+Move items from `[Unreleased]` to a new version heading:
+
+```markdown
+## [Unreleased]
+
+---
+
+## [0.2.0] - 2026-06-15
+
+### Added
+- HyDE retrieval support
+- CRAG relevance gate
+
+### Fixed
+- Chunker overlap calculation for multi-page PDFs
+```
+
+**2. Commit the CHANGELOG change**
+
+```bash
+git add CHANGELOG.md
+git commit -m "chore: release v0.2.0"
+```
+
+**3. Create an annotated tag**
+
+Annotated tags (with `-a`) include author, date, and message — these are the standard for releases:
+
+```bash
+git tag -a v0.2.0 -m "v0.2.0 — HyDE + CRAG support"
+```
+
+**4. Push the commit and tag**
+
+```bash
+git push origin main
+git push origin v0.2.0
+```
+
+**5. Create a GitHub Release (recommended)**
+
+This makes the release downloadable and subscribable:
+
+```bash
+# Option A: GitHub CLI (if installed)
+gh release create v0.2.0 --title "v0.2.0" --notes-from-tag
+
+# Option B: Web UI
+# Go to https://github.com/<your-username>/azure-openai-rag-solution/releases/new
+# Select tag: v0.2.0
+# Release title: v0.2.0
+# Copy-paste the CHANGELOG section for this version
+# Click "Publish release"
+```
+
+### What happens when you push a tag
+
+- ✅ Tag appears under "Tags" in GitHub
+- ✅ Enables rollback by version (`git checkout v0.2.0`)
+- ✅ Docker images can be tagged with version (`:v0.2.0` instead of just `:latest`)
+- ❌ Does NOT trigger CI/CD (the pipeline triggers on `workflow_dispatch` only)
+- ❌ Does NOT deploy anything to Azure
+
+Deployment is still manual via Actions → CI / CD → Run workflow.
+
+### If you tagged the wrong commit
+
+```bash
+# Delete local tag
+git tag -d v0.2.0
+
+# Delete remote tag (if already pushed)
+git push origin :refs/tags/v0.2.0
+
+# Re-tag the correct commit and re-push
+git tag -a v0.2.0 -m "v0.2.0 — HyDE + CRAG support"
+git push origin v0.2.0
+```
+
 ## Questions?
 
 - Check [Troubleshooting](docs/troubleshooting.md) for common issues
