@@ -8,7 +8,12 @@ resource "azurerm_storage_account" "main" {
   account_replication_type = var.replication_type
   # Disable public blob access — the app uses managed identity, not SAS URLs
   allow_nested_items_to_be_public = false
-  tags                            = var.tags
+  # Hard-disable plaintext HTTP and pin the floor at TLS 1.2. Both are azurerm
+  # 4.x defaults today, but pinning explicitly protects against future provider
+  # default changes and provides auditable evidence of TLS enforcement.
+  https_traffic_only_enabled = true
+  min_tls_version            = "TLS1_2"
+  tags                       = var.tags
 }
 
 resource "azurerm_storage_container" "documents" {

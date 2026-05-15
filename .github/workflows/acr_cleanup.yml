@@ -1,0 +1,85 @@
+name: ACR Cleanup
+
+# Scheduled purge of untagged ACR manifests (orphaned image layers from replaced
+# builds). Tagged images are NEVER touched — every git SHA tag stays available
+# for rollback. This workflow runs on a schedule and on manual dispatch.
+#
+# Implemented as a GitHub Actions workflow rather than a Terraform-managed ACR
+# task because native ACR retention policies require the Premium SKU. This
+# approach works on Basic and Standard SKUs at zero additional cost — `acr purge`
+# runs as an ephemeral task in ACR and is billed only for the seconds it takes.
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"  # Sundays at 04:00 UTC — weekly cadence
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "dev"
+        type: choice
+        options: [dev, prod]
+      retention_days:
+        description: "Delete untagged manifests older than N days"
+        required: false
+        default: "7"
+      dry_run:
+        description: "Preview only (no actual deletion)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  purge-untagged:
+    name: Purge untagged ACR manifests
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'dev' }}
+
+    steps:
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Resolve ACR by inspecting the environment's resource group rather than
+      # storing the name as a GitHub Variable. Keeps the pipeline self-configuring
+      # — when Terraform destroys and recreates the registry with a new random
+      # suffix, this workflow continues to work without any manual updates.
+      - name: Resolve ACR name
+        id: get_acr
+        run: |
+          ENV="${{ inputs.environment || 'dev' }}"
+          RG="rg-aoairag-$ENV"
+          ACR_NAME=$(az acr list --resource-group "$RG" --query "[0].name" -o tsv)
+          if [ -z "$ACR_NAME" ]; then
+            echo "No ACR found in resource group $RG. Has terraform apply run?"
+            exit 1
+          fi
+          echo "Resolved ACR: $ACR_NAME"
+          echo "acr_name=$ACR_NAME" >> $GITHUB_OUTPUT
+
+      # acr purge is a Microsoft-maintained ACR built-in task. The filter
+      # '.*:.*' targets every repository; --untagged restricts the purge to
+      # manifests with no tag attached; --ago Nd skips anything created in
+      # the last N days so very recent untagged layers (mid-build artifacts)
+      # are left alone.
+      - name: Purge untagged manifests
+        run: |
+          DRY_RUN_FLAG=""
+          if [ "${{ inputs.dry_run || 'false' }}" = "true" ]; then
+            DRY_RUN_FLAG="--dry-run"
+            echo "DRY RUN MODE: no manifests will actually be deleted."
+          fi
+
+          az acr run \
+            --registry "${{ steps.get_acr.outputs.acr_name }}" \
+            --cmd "acr purge --filter '.*:.*' --untagged --ago ${{ inputs.retention_days || '7' }}d $DRY_RUN_FLAG" \
+            /dev/null

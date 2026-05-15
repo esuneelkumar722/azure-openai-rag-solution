@@ -19,6 +19,15 @@ resource "azurerm_cosmosdb_account" "main" {
     failover_priority = 0
   }
 
+  # Continuous7Days is included in the Cosmos price (no add-on cost) and gives
+  # second-level point-in-time restore for the last 7 days. The default
+  # periodic policy only retains 8 hours and restores at 4-hour granularity,
+  # which is too coarse to recover from an accidentally-deleted conversation.
+  backup {
+    type = "Continuous"
+    tier = "Continuous7Days"
+  }
+
   tags = var.tags
 }
 

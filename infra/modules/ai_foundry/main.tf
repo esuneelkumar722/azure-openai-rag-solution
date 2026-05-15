@@ -20,6 +20,18 @@ resource "azurerm_key_vault" "ai_foundry" {
   # enabling Conditional Access, PIM, and consistent auditing across all resources.
   enable_rbac_authorization  = true
   tags                       = var.tags
+
+  # Deny-by-default firewall: even an attacker with a stolen identity token
+  # cannot reach the vault from outside our networks. bypass=AzureServices
+  # lets the AI Foundry Hub and Container Apps managed identities reach the
+  # vault; ip_rules can be extended via deployer_ip_rules to allow local
+  # developer machines when private endpoints are not deployed.
+  network_acls {
+    default_action             = "Deny"
+    bypass                     = "AzureServices"
+    ip_rules                   = var.deployer_ip_rules
+    virtual_network_subnet_ids = []
+  }
 }
 
 # RBAC role assignments replace legacy vault access policies.
