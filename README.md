@@ -224,9 +224,10 @@ Pick the path that matches why you are here.
 3. [Feature Flags](docs/features.md) — how to enable each improvement
 
 **I am contributing to the codebase**
-1. [Codebase Guide](docs/codebase.md) — entry point, lifespan, every module explained
-2. [Testing Guide](docs/testing.md) — running tests, mock strategy, adding new tests
-3. [Frontend Guide](docs/frontend.md) — React architecture, streaming protocol, component reference
+1. [Contributing Guide](CONTRIBUTING.md) — branching, PR process, code quality, conventions
+2. [Codebase Guide](docs/codebase.md) — entry point, lifespan, every module explained
+3. [Testing Guide](docs/testing.md) — running tests, mock strategy, adding new tests
+4. [Frontend Guide](docs/frontend.md) — React architecture, streaming protocol, component reference
 
 ---
 
@@ -324,4 +325,23 @@ azure-openai-rag-solution/
 │   └── safety_adversarial.yml  Manual pre-release safety audit
 ├── .env.sample               All environment variables documented
 ├── pyrightconfig.json        Python type checker config (import resolution)
-└── Makefile                  Common commands (make build, make deploy, etc.)
+├── Makefile                  Common commands (make build, make deploy, etc.)
+├── CONTRIBUTING.md           Contribution guidelines and conventions
+├── CHANGELOG.md              Version history and release notes
+├── LICENSE                   MIT License
+└── SECURITY.md               Security policy and vulnerability reporting
+```
+
+---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for branching conventions, PR process, and code quality requirements.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).

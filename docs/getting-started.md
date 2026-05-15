@@ -104,6 +104,43 @@ This starts:
 - A `.env` file populated with values from `terraform output` (Step 4 below)
 - If `AZURE_CLIENT_ID` is not set in `.env`, the container uses `DefaultAzureCredential` — this works when you have run `az login` locally and your account has the necessary role assignments
 
+**How it works:**
+
+The `docker-compose.yml` defines a single `backend` service:
+
+| Setting | Value | Notes |
+|---------|-------|-------|
+| **Dockerfile** | `app/backend/Dockerfile` | Multi-stage build: Node 22 compiles React frontend, Python 3.12 serves everything |
+| **Port** | `8000:8000` | Backend API + static frontend served at the same URL |
+| **Environment** | `.env` file + `AZURE_CLIENT_ID` override | All env vars from `.env.sample` are supported |
+| **Build context** | Project root (`.`) | Full repo is the build context so both frontend and backend are accessible |
+
+**Networking and authentication to Azure:**
+
+The container authenticates to Azure services (OpenAI, Search, Storage, etc.) using `DefaultAzureCredential`. Inside Docker, this works through:
+1. **`AZURE_CLIENT_ID`** — if set, uses managed identity (production path)
+2. **Azure CLI cache** — if you ran `az login` on the host, mount the Azure CLI config to share credentials (not done by default)
+3. **Environment variables** — set `AZURE_TENANT_ID` + `AZURE_CLIENT_ID` + `AZURE_CLIENT_SECRET` for service principal auth (not recommended for local dev)
+
+For local development, the simplest approach is to ensure your `az login` user has the necessary RBAC role assignments (which `terraform apply` creates via `user_object_id`), then run without `AZURE_CLIENT_ID`:
+
+```bash
+# Unset AZURE_CLIENT_ID to fall back to az login credentials
+AZURE_CLIENT_ID= docker compose up --build
+```
+
+**Stopping and cleaning up:**
+
+```bash
+docker compose down           # Stop containers
+docker compose down --rmi all # Stop and remove built images
+```
+
+**Limitations vs manual development setup:**
+- No hot-reload — code changes require `docker compose up --build` to rebuild
+- Frontend dev server (Vite) is not available — the compiled React app is served as static files
+- Slightly slower iteration cycle than `python main.py` + `npm run dev`
+
 ---
 
 ## Step 2: Log in to Azure
@@ -269,6 +306,15 @@ pip install -e "../../.[dev]"
 ```
 
 This installs all required packages from `pyproject.toml`. The `-e` flag installs in editable mode so you can modify the code without reinstalling.
+
+**About the two dependency files:**
+
+| File | Purpose |
+|------|---------|
+| `pyproject.toml` | **Source of truth** — used for local development via `pip install -e ".[dev]"`. Includes optional groups: `[cosmos]`, `[speech]`, `[eval]`, `[dev]` |
+| `requirements.txt` | **Docker mirror** — flat list used by the Dockerfile for faster builds. Must be kept in sync with `pyproject.toml` |
+
+For local development, always use `pyproject.toml` (the `pip install -e` command above). The `requirements.txt` is only consumed by the Docker build. See [CONTRIBUTING.md](../CONTRIBUTING.md#dependency-management) for details on updating dependencies.
 
 Verify the install worked:
 ```bash
