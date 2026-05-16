@@ -143,6 +143,48 @@ The core RAG endpoint. Streams a grounded answer as NDJSON (newline-delimited JS
 - `overrides.temperature` — GPT temperature (0.0–2.0, default 0.3)
 - `overrides.minimum_search_score` — minimum search score threshold (0.0–1.0, default 0.0). Chunks with a score below this value are discarded before context assembly. Useful for raising the bar when retrieval quality is low.
 
+### RAGOverrides Reference
+
+The `overrides` field lets callers tune the RAG pipeline for each request without changing server configuration. All fields are optional — omitting them uses the server defaults.
+
+| Field | Type | Default | Range | Description |
+|---|---|---|---|---|
+| `retrieval_mode` | string | `"hybrid"` | `"hybrid"`, `"text"`, `"vectors"` | Controls which search path is used. `hybrid` combines BM25 keyword scoring with vector similarity — best for most queries. `text` is faster when semantic content is less critical. `vectors` excels for paraphrase-matching but misses keyword-heavy queries. |
+| `use_semantic_ranker` | bool\|null | null (server default) | `true`, `false`, `null` | Enables the Azure AI Search semantic reranker. Reranking improves answer quality (especially for vague queries) at the cost of ~100–300 ms extra latency per request. Set `null` to use the `USE_SEMANTIC_RANKER` flag from server config. |
+| `use_query_rewriting` | bool\|null | null (server default) | `true`, `false`, `null` | Enables GPT-based query rewriting before retrieval. Helps multi-turn conversations by rewriting ambiguous follow-up questions into standalone queries. Adds one GPT call (cheap, ~50 tokens). |
+| `top_k` | integer | `5` | 1–50 | Number of document chunks to retrieve and send to GPT. **Why 5:** more chunks give better recall but each chunk consumes context tokens, leaving less room for conversation history. 5 is the empirically balanced default — enough coverage for most enterprise policy documents without flooding the context window. Raise to 10–15 for analytical queries needing broad coverage; lower to 2–3 when context budget is tight. |
+| `temperature` | float | `0.3` | 0.0–2.0 | GPT sampling temperature. **Why 0.3:** this is intentionally much lower than the OpenAI default (1.0) because the system is grounded — the model should stick closely to the retrieved source text rather than rephrase creatively. A higher temperature increases output variability without improving factual accuracy. Raise to 0.7–1.0 only if your use case requires more expressive or narrative answers. Never use > 1.0 for a grounded RAG system. |
+| `minimum_search_score` | float | `0.0` | 0.0–1.0 | Minimum AI Search score a chunk must have to be included. `0.0` means accept everything retrieved. Raise (e.g. to `0.5`) when retrieval is returning weakly relevant chunks that confuse the model, causing it to answer from tangentially related documents instead of saying "I don't know." |
+
+**Example: high-recall analytical query**
+
+```json
+{
+  "messages": [{"role": "user", "content": "Compare all health plan options side by side"}],
+  "overrides": {
+    "retrieval_mode": "hybrid",
+    "use_semantic_ranker": true,
+    "top_k": 12,
+    "temperature": 0.2,
+    "minimum_search_score": 0.2
+  }
+}
+```
+
+**Example: fast lookup (latency-sensitive)**
+
+```json
+{
+  "messages": [{"role": "user", "content": "What is the PTO accrual rate?"}],
+  "overrides": {
+    "retrieval_mode": "text",
+    "use_semantic_ranker": false,
+    "top_k": 3,
+    "temperature": 0.1
+  }
+}
+```
+
 **Response:** `Content-Type: application/x-ndjson`
 
 Each line is a JSON object. The frontend reads line-by-line:

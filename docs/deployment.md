@@ -715,3 +715,28 @@ Destroys everything in `rg-aoairag-dev`. Takes ~5 minutes. All data (indexed doc
 **Document data after destroy:** The Azure AI Search index and all its content are deleted with the Search service. After a fresh `terraform apply` and deploy, the app recreates the empty index schema automatically at startup (same as it does for the Table Storage schema). You must re-upload your documents through the UI. This is by design: destroy means wipe everything.
 
 **Cost-saving tip:** `terraform destroy` between development sessions and `terraform apply` to recreate — you pay only for the time resources exist. Budget ~15 minutes for recreation and ~5 minutes for document re-indexing.
+
+---
+
+## Environment Modes (`ENVIRONMENT` variable)
+
+The `ENVIRONMENT` environment variable controls several runtime behaviours. Set it in `.env` for local development or in `terraform.tfvars` for deployed environments.
+
+```bash
+# .env
+ENVIRONMENT=dev   # local / development
+ENVIRONMENT=prod  # production deployment
+```
+
+| Behaviour | `dev` | `prod` |
+|---|---|---|
+| **Swagger UI** (`/docs`) | ✅ Enabled | ❌ Disabled |
+| **OpenAPI JSON** (`/openapi.json`) | ✅ Enabled | ❌ Disabled |
+| **Log level** | `DEBUG` — verbose, includes retrieval steps, prompt content | `INFO` — structured JSON only, no prompt content |
+| **Unhandled exception details** | Full Python traceback returned in HTTP 500 body | Generic `{"detail": "Internal server error"}` — no stack trace exposure |
+| **CORS default** | `http://localhost:5173` | Production frontend URL (set via `CORS_ALLOWED_ORIGINS`) |
+| **Content-Type enforcement** | Relaxed — allows plain requests without strict headers | Strict — rejects malformed content-type headers |
+
+> In Terraform, the `environment` input variable is passed directly as the `ENVIRONMENT` container env var. `terraform.tfvars` sets `environment = "dev"` by default — update to `"prod"` for production deployments.
+
+**Why Swagger is disabled in prod:** The OpenAPI spec exposes every request/response schema and all endpoint paths. Leaving it enabled in production gives attackers a complete API map with no additional effort. Disable it with `ENVIRONMENT=prod` and rely on [api-reference.md](./api-reference.md) for documentation instead.

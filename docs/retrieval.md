@@ -224,6 +224,54 @@ When `USE_CHAT_HISTORY_COSMOS=false`: the client sends the full conversation his
 
 ---
 
+## Step 1b: Conversational Greeting Shortcut (`rag/approach.py`)
+
+Immediately after loading history, before any embedding or retrieval runs, the pipeline checks whether the user's message is a greeting or meta-question:
+
+```python
+# rag/approach.py
+if _is_conversational(user_message):
+    # Respond warmly from a welcome template — skip cache, search, GPT grounding
+    welcome_prompt = jinja_env.get_template("welcome.jinja2").render()
+    stream = await self._openai.chat.completions.create(
+        model=settings.azure_openai_chat_deployment,
+        messages=[
+            {"role": "system", "content": welcome_prompt},
+            {"role": "user",   "content": user_message},
+        ],
+        temperature=0.7,   # warmer tone than the default 0.3
+        stream=True,
+    )
+    # Stream response → save to Cosmos if session active → return
+    return
+```
+
+Messages matched by the shortcut:
+
+```python
+_GREETING_WORDS = {
+    "hi", "hello", "hey", "howdy", "hiya", "yo",
+    "good morning", "good afternoon", "good evening",
+    "what can you do", "what are you", "who are you",
+    "how can you help", "what is this", "how does this work",
+    "help", "help me",
+    # ... (exact list in rag/approach.py)
+}
+```
+
+**What this changes for the developer:**
+
+- **No citations emitted** — greetings have no source documents; a citations chunk would be confusing and empty
+- **No cache involved** — greeting responses are not stored in nor served from the semantic cache
+- **No token usage chunk** — the usage/cost accounting step is skipped for greetings; the `usage` chunk in the stream is absent
+- **Temperature 0.7** — a warmer, more conversational tone appropriate for a welcome, vs. the default 0.3 used for factual grounding
+
+**Why this matters for debugging:** If you notice a message that produces no citations and no token usage in the response stream, check whether it matched `_is_conversational()`. Common misfire: single-word queries like `"help"` or `"hi"` from automated testing scripts trigger this path instead of the full RAG pipeline.
+
+**Short follow-up queries are NOT affected.** `_is_conversational()` only matches exact greeting phrases and known meta-questions. Multi-word queries like `"show me more"` or `"compare them"` do not match and go through the full pipeline.
+
+---
+
 ## Step 2: Semantic Cache Lookup (Optional — `rag/semantic_cache.py`)
 
 When `USE_SEMANTIC_CACHE=true` and the request is cacheable (no `session_id`, no per-user ACL), the question is embedded and a vector similarity search runs against the `rag-cache` index:
@@ -549,6 +597,60 @@ openai_messages = [
 The retrieved chunks are rendered into this template as the `sources` variable. The complete system prompt — including all source text — is sent to GPT along with the conversation history.
 
 **This is the "grounding" in RAG:** The model is explicitly told to only use the provided sources. If GPT would otherwise make up an answer, it instead says it doesn't know. The citations (`[SOURCE_ID]`) in the response are matched against the actual source IDs to create the citation links.
+
+---
+
+## Prompt Templates (`rag/prompts/`)
+
+All LLM instructions in the pipeline are written as [Jinja2](https://jinja.palletsprojects.com/) templates in `app/backend/rag/prompts/`. Separating prompts from code means you can tune them without touching Python.
+
+| Template | Used by | Purpose | Variables injected |
+|---|---|---|---|
+| `system.jinja2` | `approach.py` Step 6 | Core grounding instructions — tells the LLM to answer only from sources and how to cite | None (sources assembled separately in Python) |
+| `query_rewrite.jinja2` | `query_rewriter.py` | Instructs the LLM to rewrite an ambiguous follow-up into a standalone search query | `history` (list of prior turns), `question` (current message) |
+| `hyde.jinja2` | `hyde.py` | Generates a fact-neutral hypothetical passage to improve vector search direction | `question` (current rewritten query) |
+| `multi_query.jinja2` | `multi_query.py` | Generates N alternative phrasings of the query for parallel search | `question`, `count` (number of variations, default 3) |
+| `welcome.jinja2` | `approach.py` Step 1b | Warm greeting response for conversational shortcuts (no retrieval) | None |
+
+### Customising the system prompt
+
+To change the assistant's tone, citation format, or answer constraints, edit `rag/prompts/system.jinja2`:
+
+```jinja2
+{# rag/prompts/system.jinja2 — current content #}
+You are an intelligent assistant helping users find information from their organisation's documents.
+
+Rules you must follow:
+- Answer using ONLY the information in the SOURCES section provided.
+- If the answer is not in the sources, say: "I don't have information about that in the available documents."
+- Cite sources by their number like [1] or [2] immediately after each fact you use.
+- Use clear markdown formatting: **bold** for key terms, bullet lists for multiple items.
+- Be concise and direct. Do not make up information or use knowledge outside the sources.
+```
+
+**Common customisations:**
+
+```jinja2
+{# Add a language instruction (useful when USE_LANGUAGE_PICKER=true) #}
+- Always respond in {{ language }}.
+
+{# Restrict scope to a specific domain #}
+- You only answer questions about HR policy and employee benefits.
+  For all other topics, say: "I can only help with HR and benefits questions."
+
+{# Add a structured output requirement #}
+- Begin every response with a 1-sentence summary, then provide details.
+```
+
+> **Note:** The `sources` variable is injected as a second `system` message in Python (`approach.py`), not inside the template itself. Do not add `{{ sources }}` to `system.jinja2` — this would break the two-message structure that keeps instructions and context clearly separated.
+
+### Customising query rewriting
+
+`rag/prompts/query_rewrite.jinja2` receives the conversation history and current question. If the default rewriting produces too-long or too-literal queries for your domain, adjust the prompt wording to match your corpus vocabulary.
+
+### Customising HyDE
+
+`rag/prompts/hyde.jinja2` instructs the LLM to generate a hypothetical passage with `[VALUE]`/`[DATE]`/`[AMOUNT]` placeholders for unknown specifics. Adjust the placeholder vocabulary here if your domain uses different patterns (e.g., `[ARTICLE_NUMBER]`, `[SECTION_REF]` for legal documents).
 
 ---
 

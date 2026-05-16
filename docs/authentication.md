@@ -92,6 +92,69 @@ When the backend app registration has `"groupMembershipClaims": "SecurityGroup"`
 
 **Important — group overage:** If a user belongs to more than 200 groups, Entra ID omits the `groups` claim entirely and instead includes `"_claim_names": {"groups": "src1"}`. The current implementation handles the common case. For overage scenarios, add a Microsoft Graph API call in `core/authentication.py` to fetch the full group list.
 
+### Detecting and Handling Group Overage
+
+When a user is a member of more than 200 Entra ID groups, the JWT payload looks like this instead of including the `groups` array:
+
+```json
+{
+  "oid": "user-object-id",
+  "_claim_names": {
+    "groups": "src1"
+  },
+  "_claim_sources": {
+    "src1": {
+      "endpoint": "https://graph.microsoft.com/v1.0/users/user-object-id/transitiveMemberOf"
+    }
+  }
+}
+```
+
+**How to detect overage in code:**
+
+```python
+# core/authentication.py — in get_user_context()
+if "_claim_names" in payload and "groups" in payload["_claim_names"]:
+    # Overage condition: groups were omitted from the JWT
+    # Must call Microsoft Graph to get the full list
+    groups = await _fetch_groups_from_graph(payload["oid"], graph_access_token)
+else:
+    groups = payload.get("groups", [])
+```
+
+**Fetching groups from Microsoft Graph:**
+
+```python
+import httpx
+
+async def _fetch_groups_from_graph(
+    user_object_id: str,
+    access_token: str,            # must have GroupMember.Read.All or Directory.Read.All
+) -> list[str]:
+    url = f"https://graph.microsoft.com/v1.0/users/{user_object_id}/transitiveMemberOf/microsoft.graph.group"
+    headers = {"Authorization": f"Bearer {access_token}"}
+    group_ids: list[str] = []
+
+    async with httpx.AsyncClient() as client:
+        while url:
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+            group_ids.extend(item["id"] for item in data.get("value", []))
+            url = data.get("@odata.nextLink")   # follow pagination until exhausted
+
+    return group_ids
+```
+
+**Required setup to support overage:**
+
+1. Grant the backend app registration the **`GroupMember.Read.All`** (Application permission) or **`Directory.Read.All`** scope in Azure Portal → App registrations → API permissions.
+2. Grant admin consent for the permission.
+3. Generate a client credential (certificate or secret) so the backend can call Graph independently of the user's own access token.
+4. Pass the Graph access token (obtained via client credentials flow using `azure-identity`) into `get_user_context()`.
+
+> **Note:** Group overage is rare in small organisations. For most deployments with fewer than 200 groups, the `groups` claim is always present and no Graph call is needed.
+
 ---
 
 ## Implementation

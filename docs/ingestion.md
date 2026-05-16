@@ -411,3 +411,126 @@ async def upsert_chunks(search_client, chunks) -> None:
 **Index creation:** The first time `ensure_index()` is called, it creates the index schema with HNSW vector search, semantic configuration, and filterable ACL fields. Subsequent calls check if the index exists and skip creation. The schema includes fields for both BM25 text search and HNSW vector search on the same document — no separate indexes needed.
 
 → Official docs: [Azure AI Search vector search](https://learn.microsoft.com/azure/search/vector-search-overview)
+
+---
+
+## Azure AI Search Index Schema
+
+The production index is defined in `ingestion/models.py` (`IndexFields`) and created by `ingestion/indexer.py` (`ensure_index()`). Understanding the schema helps when writing custom queries, debugging retrieval, or adding new filterable fields.
+
+| Field | Type | Searchable | Filterable | Purpose |
+|---|---|---|---|---|
+| `id` | `Edm.String` (key) | — | — | Unique chunk identifier. Format: `{source_hash}-{chunk_index}`. Used for upsert — re-ingesting a document updates existing chunks in-place. |
+| `content` | `Edm.String` | ✅ BM25 | — | The child chunk text (~100–512 tokens). Indexed for keyword search. Shown as the citation snippet in the UI. |
+| `parent_content` | `Edm.String` | — | — | The larger parent passage (~2,048 tokens) surrounding the child chunk. Not indexed for search; only sent to GPT for context. Only populated when `USE_PARENT_CHILD_CHUNKING=true`. |
+| `title` | `Edm.String` | ✅ BM25 | — | Document filename or user-supplied title. Shown in citation links. |
+| `source_url` | `Edm.String` | — | — | SAS or static URL to the original file in Blob Storage. Used to generate citation download links. |
+| `page_number` | `Edm.Int32` | — | — | 1-based page number. Displayed in citations so users know which page to open. `0` for file formats without page breaks (e.g., `.txt`). |
+| `embedding` | `Collection(Edm.Single)` | ✅ HNSW vector | — | 3072-dimensional vector from `text-embedding-3-large`. Used for vector and hybrid search. |
+| `user_id` | `Edm.String` | — | ✅ | Entra ID object ID of the uploading user. Empty string (`""`) = document is shared and visible to all users. Set when `ENFORCE_ACCESS_CONTROL=true` and the upload request includes a user token. |
+| `groups` | `Collection(Edm.String)` | — | ✅ | List of Entra ID group IDs that can access this document. Empty list = no group restriction (visible to all). Used for `$filter` injection in retrieval when `ENFORCE_ACCESS_CONTROL=true`. |
+
+### HNSW Vector Search Configuration
+
+The `embedding` field uses the Hierarchical Navigable Small World (HNSW) approximate nearest-neighbour algorithm:
+
+```
+Algorithm:    HNSW
+Dimensions:   3072   (matches text-embedding-3-large output)
+Similarity:   cosine
+m:            4      (number of bi-directional links per node — memory vs. recall tradeoff)
+efConstruction: 400  (graph build quality — higher = better recall at indexing time)
+efSearch:     500    (query search depth — higher = better recall at query time)
+```
+
+For most document corpora these defaults are appropriate. If you add millions of chunks and see degraded recall, increase `m` and `efConstruction` — but be aware this substantially increases index memory usage.
+
+### Adding Custom Fields
+
+To add a new filterable metadata field (e.g., `department`, `document_date`, `classification`):
+
+1. Add the field to `IndexFields` in `ingestion/models.py`
+2. Add the field definition in `ensure_index()` in `ingestion/indexer.py` with `filterable=True`
+3. Populate the field during ingestion in `ingestion/indexer.py` `_build_document()`
+4. Add a `$filter` clause in `rag/retriever.py` to apply the filter when the relevant override is set
+
+---
+
+## Monitoring Ingestion Failures
+
+### What Goes Wrong
+
+Ingestion failures fall into three categories:
+
+| Cause | Example | Recoverable? |
+|---|---|---|
+| **Corrupt or unsupported file** | `.pages` file, password-protected PDF | No — fix file and re-upload |
+| **Azure Document Intelligence error** | 400 unsupported content type, 429 quota | Maybe — check DI quota, re-queue |
+| **Transient Azure error** | 503 from AI Search, 500 from OpenAI embedding | Yes — automatic retry handles these |
+
+### The `ingestion-failed` Queue
+
+The dead-letter queue name is `ingestion-failed`. Messages are JSON-encoded Event Grid events — the same format as `ingestion-events`. Each message includes the blob URL and enough context to re-queue or investigate.
+
+**Inspecting failed messages:**
+
+```bash
+# Via Azure CLI — peek without consuming the message
+az storage message peek \
+  --queue-name ingestion-failed \
+  --account-name <your-storage-account> \
+  --num-messages 10 \
+  --output table
+```
+
+```bash
+# Via Azure Portal
+Storage Account → Queues → ingestion-failed → Browse
+```
+
+The blob name in the message body tells you which file failed. Cross-reference it with Application Insights logs filtered by `blob_name`:
+
+```kql
+// App Insights — find all logs for a specific failed blob
+traces
+| where customDimensions.blob_name == "quarterly_report.pdf"
+| order by timestamp desc
+```
+
+### Azure Monitor Alert for Ingestion Failures
+
+Set up an alert to be notified when any message lands in the dead-letter queue:
+
+1. Open your Storage Account → **Alerts** → **Create alert rule**
+2. **Signal:** `QueueMessageCount` (Platform metric)
+3. **Filter:** Dimension `Queue name` = `ingestion-failed`
+4. **Condition:** Count > 0, evaluated every 5 minutes
+5. **Action group:** Email / Teams webhook
+
+With this alert you will know within minutes when a document fails to ingest, instead of discovering it when a user complains that a document is missing.
+
+### Re-queuing a Failed Message
+
+To retry a failed ingestion manually, move the message back to the main queue:
+
+```bash
+# 1. Dequeue from ingestion-failed (gets message + pop receipt for deletion)
+az storage message get \
+  --queue-name ingestion-failed \
+  --account-name <your-storage-account>
+
+# 2. Copy the message content and post it to ingestion-events
+az storage message put \
+  --queue-name ingestion-events \
+  --account-name <your-storage-account> \
+  --content "<message-content-from-step-1>"
+
+# 3. Delete from DLQ using the pop receipt from step 1
+az storage message delete \
+  --queue-name ingestion-failed \
+  --account-name <your-storage-account> \
+  --id <message-id> \
+  --pop-receipt <pop-receipt>
+```
+
+This triggers a new KEDA job for the message with `dequeue_count` reset to 1. If the root cause has been fixed (quota restored, file replaced), the retry will succeed.

@@ -199,7 +199,7 @@ When USE_SEMANTIC_RANKER=false:
   normalised = min(search_score, 1.0)         ← clamped to prevent >1
 ```
 
-The reranker score is preferred because the cross-encoder model measures the direct relationship between the query and each passage — it is more reliable than the combined BM25 + vector score for gauging actual relevance.
+The reranker score is preferred because the cross-encoder model measures the direct relationship between the query and each passage — it is more reliable than the combined BM25 + vector score for gauging actual relevance. The reranker produces scores on a 0–4 scale (0 = irrelevant, 4 = highly relevant) — see [features.md — USE_SEMANTIC_RANKER](features.md#use_semantic_ranker--true) for the full scoring scale and reranker details.
 
 ### Where it sits in the pipeline
 

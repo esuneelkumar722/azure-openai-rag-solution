@@ -106,6 +106,84 @@ All production-hardening features enabled: private networking, persistent chat h
 
 ## How to Reduce Cost
 
+---
+
+## Querying Costs in Application Insights
+
+When `USE_APPLICATION_INSIGHTS=true` the pipeline emits the `rag.estimated_cost_usd` histogram metric to Application Insights. Each request records its own estimated cost so you can query real costs at any grain — per request, per hour, per user, or per day — without waiting for the Azure billing cycle.
+
+The cost estimate is computed as:
+
+```
+estimated_cost = (prompt_tokens / 1_000_000 × input_price_per_million)
+               + (completion_tokens / 1_000_000 × output_price_per_million)
+```
+
+Prices are read from `OPENAI_EMBEDDING_PRICE_PER_1K_TOKENS`, `OPENAI_CHAT_INPUT_PRICE_PER_1K_TOKENS`, and `OPENAI_CHAT_OUTPUT_PRICE_PER_1K_TOKENS` environment variables (defaults match gpt-5.1 retail pricing at time of release).
+
+### KQL Queries
+
+Run these in the **Logs** blade of your Application Insights resource.
+
+```kql
+// Hourly cost trend — spot usage spikes before they hit your invoice
+customMetrics
+| where name == "rag.estimated_cost_usd"
+| summarize hourly_cost_usd = sum(valueSum) by bin(timestamp, 1h)
+| order by timestamp desc
+| render timechart
+```
+
+```kql
+// Daily rolling cost — compare actual spend against monthly budget
+customMetrics
+| where name == "rag.estimated_cost_usd"
+| summarize daily_usd = sum(valueSum) by bin(timestamp, 1d)
+| order by timestamp desc
+```
+
+```kql
+// Most expensive users — identify top spenders (requires USE_AUTHENTICATION=true)
+customMetrics
+| where name == "rag.estimated_cost_usd"
+| extend user_id = tostring(customDimensions.user_id)
+| summarize total_usd = sum(valueSum), requests = count() by user_id
+| order by total_usd desc
+| take 20
+```
+
+```kql
+// Per-request cost distribution — identify unexpectedly expensive queries
+customMetrics
+| where name == "rag.estimated_cost_usd"
+| project timestamp, cost_usd = valueSum, session_id = tostring(customDimensions.session_id)
+| where cost_usd > 0.01   // filter out cache hits (cost = 0)
+| order by cost_usd desc
+| take 50
+```
+
+```kql
+// Cache savings — compare cost on cache misses vs. hits
+customMetrics
+| where name in ("rag.estimated_cost_usd", "rag.cache_hit")
+| summarize
+    total_cost = sumif(valueSum, name == "rag.estimated_cost_usd"),
+    cache_hits = countif(name == "rag.cache_hit")
+  by bin(timestamp, 1d)
+```
+
+### Setting a Budget Alert
+
+To receive an email or Teams notification when daily spend exceeds a threshold:
+
+1. Open your Application Insights resource → **Alerts** → **Create alert rule**
+2. **Signal:** Custom metric — `rag.estimated_cost_usd`
+3. **Aggregation:** Sum over the last 24 hours
+4. **Threshold:** e.g. `0.50` (USD 0.50/day alert, `10.00` for $10/day)
+5. **Action group:** Email / Logic App → Teams webhook
+
+Alternatively, use Azure Cost Management budget alerts on the subscription or resource group. The Azure billing alert fires 24–48 hours after costs accrue; the App Insights metric alert fires in near-real time (within 5 minutes of exceeding the threshold).
+
 | Tactic | Savings | Trade-off |
 |---|---|---|
 | **Enable semantic cache** | 20–40% OpenAI cost reduction in steady state | Adds latency on cache miss, small Search index storage |
