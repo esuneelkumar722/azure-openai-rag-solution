@@ -288,6 +288,8 @@ curl http://localhost:8000/history/my-session-1/export --output conversation.md
 
 **Without this flag:** The frontend stores history in browser `localStorage` via `app/frontend/src/utils/sessionHistory.ts`. History survives page refresh but not a new browser/device.
 
+> **Data growth warning:** With no TTL set, Cosmos DB will accumulate every conversation indefinitely. For long-running deployments, set `conversation_ttl_seconds` in `terraform.tfvars` (e.g. `7776000` for 90 days). The Terraform module forwards this as the container's default TTL; Cosmos DB automatically expires documents after the specified number of seconds.
+
 ---
 
 ## Multimodal Flag
@@ -455,12 +457,40 @@ USE_PROMPT_INJECTION_DETECTION=false
 | `rag.chunks_retrieved` | chunks | Search results returned per query |
 | `rag.reranker_score_avg` | 0.0–4.0 | Average semantic ranker score |
 | `rag.estimated_cost_usd` | USD | Estimated cost per request |
+| `rag.cache_hit` | requests | Requests served from the semantic cache (no GPT call made) |
+| `rag.crag_blocked` | requests | Requests blocked by the CRAG gate (best retrieval score below threshold) |
+| `rag.request_failed` | requests | Requests that resulted in an error, labelled by error type |
+| `rag.hyde_latency_ms` | ms | HyDE hypothetical generation latency — shows added overhead vs. direct embedding |
 
-**Sample App Insights KQL query — hourly cost:**
+**Sample App Insights KQL queries:**
+
 ```kql
+-- Hourly cost
 customMetrics
 | where name == "rag.estimated_cost_usd"
 | summarize total_cost=sum(value) by bin(timestamp, 1h)
+| render timechart
+
+-- Cache hit rate (% of requests served from cache)
+customMetrics
+| where name in ("rag.cache_hit", "rag.prompt_tokens")
+| summarize hits=countif(name == "rag.cache_hit"), total=countif(name == "rag.prompt_tokens")
+    by bin(timestamp, 1h)
+| extend hit_rate_pct = round(100.0 * hits / total, 1)
+| render timechart
+
+-- CRAG block rate (% of requests where retrieval quality was too low)
+customMetrics
+| where name in ("rag.crag_blocked", "rag.chunks_retrieved")
+| summarize blocked=countif(name == "rag.crag_blocked"), total=countif(name == "rag.chunks_retrieved")
+    by bin(timestamp, 1h)
+| extend block_rate_pct = round(100.0 * blocked / total, 1)
+| render timechart
+
+-- HyDE overhead (average extra latency when USE_HYDE=true)
+customMetrics
+| where name == "rag.hyde_latency_ms"
+| summarize avg_ms=avg(value) by bin(timestamp, 1h)
 | render timechart
 ```
 
@@ -481,7 +511,7 @@ APPLICATIONINSIGHTS_CONNECTION_STRING=InstrumentationKey=...
 
 This system applies the check twice:
 - **Gate 1 (input):** User's latest message checked _before_ retrieval runs. Harmful requests are stopped before any expensive operations (embedding, search, GPT) are executed.
-- **Gate 2 (output):** Assembled GPT response checked _after_ streaming completes. If flagged, an `ErrorStreamChunk` is emitted and citations are withheld.
+- **Gate 2 (output):** Assembled GPT response checked _after_ streaming completes. If flagged, an `ErrorStreamChunk` is emitted and citations are withheld. **Note:** because responses stream token-by-token, the browser may have already rendered partial content before Gate 2 fires — the gate replaces (not suppresses) the displayed response. See [production-hardening.md](production-hardening.md#3-content-safety-filtering) for the full timing discussion.
 
 **Fail-open (default):** Service errors allow the request through with a warning logged. This prevents a Content Safety outage from taking down the chat service. Set `CONTENT_SAFETY_FAIL_OPEN=false` for fail-closed behaviour where every message must be screened.
 

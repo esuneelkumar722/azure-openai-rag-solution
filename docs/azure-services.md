@@ -30,6 +30,8 @@ All services are created by Terraform in the `infra/modules/` directory. The mod
 - `text-embedding-3-large`: $0.13 per 1M tokens
 - No idle cost — you pay per token, not per hour
 
+> **Keep pricing constants in sync:** `rag/approach.py` contains two hardcoded constants used to emit the `rag.estimated_cost_usd` App Insights metric: `_PROMPT_TOKEN_COST_PER_M` and `_COMPLETION_TOKEN_COST_PER_M`. These must be manually updated when Azure changes model pricing. Check the [Azure OpenAI pricing page](https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/) and update both constants whenever a pricing change is announced. If left stale, the `rag.estimated_cost_usd` metric will silently report wrong costs.
+
 **Official docs:**
 - [Azure OpenAI Service](https://learn.microsoft.com/azure/ai-services/openai/)
 - [Model catalog and pricing](https://learn.microsoft.com/azure/ai-services/openai/concepts/models)

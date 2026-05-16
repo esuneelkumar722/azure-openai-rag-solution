@@ -308,6 +308,8 @@ Citations emitted to browser
 
 **Gate 2 (output check)** runs after GPT finishes streaming. Because the response has already been sent to the browser token-by-token, we cannot "take it back." Instead, if the output is flagged, an `ErrorStreamChunk` is emitted as the final stream line. The frontend renders this as an error state and the response is marked for review.
 
+> **Important — streaming timing:** The user's browser begins rendering GPT tokens as they arrive, before Gate 2 has seen the complete response. If Gate 2 flags the output, the `ErrorStreamChunk` arrives *after* the user may have already read partial content. The frontend replaces the entire response with an error state on receipt of `ErrorStreamChunk`, but it cannot retroactively suppress content that was already displayed. For environments where even partial display of flagged output is unacceptable, consider lowering `CONTENT_SAFETY_BLOCK_THRESHOLD` (which increases Gate 1 sensitivity) rather than relying solely on Gate 2.
+
 ### Severity Thresholds
 
 Azure AI Content Safety scores each text across four harm categories: **Hate**, **Self-Harm**, **Sexual**, and **Violence**. Each category gets a severity score from 0 to 6:

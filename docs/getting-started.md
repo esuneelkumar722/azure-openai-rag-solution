@@ -388,6 +388,8 @@ INFO:     Application startup complete.
 INFO:     Uvicorn running on http://0.0.0.0:8000
 ```
 
+> **Slow startup?** If startup takes longer than 45 seconds, ensure `AZURE_CLIENT_ID` is **not** set in your `.env` file. When that variable is set on a non-Azure machine, the SDK probes the Azure Instance Metadata Service (IMDS) endpoint, which times out on local machines. See [Troubleshooting](troubleshooting.md#slow-startup) for details.
+
 Verify it works: `curl http://localhost:8000/health`
 Expected: `{"status":"ok","version":"0.1.0"}`
 

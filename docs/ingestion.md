@@ -215,6 +215,11 @@ use_integrated_vectorization = true
 | Thousands of documents, auto-scaling | Limited by Container Apps | Yes — Azure manages |
 | No application code for ingestion | No | Yes |
 | Debug failed documents | Full Python logs | Azure portal only |
+| Token-based chunking (cl100k_base) | Yes — 512 tokens | No — character-based SplitSkill |
+| Parent-Child Chunking | Yes (`USE_PARENT_CHILD_CHUNKING`) | No |
+| Contextual Retrieval | Yes (`USE_CONTEXTUAL_RETRIEVAL`) | No |
+
+> **Important:** Enabling `USE_INTEGRATED_VECTORIZATION=true` switches to the Azure-managed path and **disables** all Python-pipeline features in the table above. You cannot mix paths — a chunk indexed via the Python pipeline and a chunk indexed via integrated vectorization coexist in the same index but the advanced RAG features (contextual retrieval, parent-child, ACL) only apply to chunks ingested through the Python pipeline.
 
 ---
 

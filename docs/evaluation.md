@@ -105,6 +105,73 @@ Detailed results: evals/reports/quality_2026-04-26.json
 
 ---
 
+## User Feedback Data
+
+### What It Is
+
+Every chat response has a thumbs-up / thumbs-down button in the frontend. Ratings are stored in Azure Table Storage (`ragfeedback` table) via `api/feedback.py` → `ingestion/feedback_store.py`. When `USE_AUTHENTICATION=true`, the `user_id` (Entra ID `oid`) is recorded with each rating.
+
+This data is your most valuable evaluation signal: it reflects real users judging real answers on real questions, not synthetic Q&A pairs.
+
+### Table Schema
+
+```
+Table name: ragfeedback
+  PartitionKey  = session_id[:8]       (shard key — fast per-session queries)
+  RowKey        = {session_id}_{message_id}_{unix_timestamp}
+  session_id    = str
+  message_id    = str
+  rating        = "up" | "down"
+  comment       = str (optional freetext, max 500 chars)
+  user_id       = str (empty when authentication is off)
+  created_at    = int (Unix timestamp)
+```
+
+### Querying Feedback
+
+**Via the API (per session):**
+```bash
+curl http://localhost:8000/feedback/<session_id> \
+  -H "Authorization: Bearer <token>"
+# Returns: [{"session_id":"...","message_id":"...","rating":"down","comment":"Wrong plan","user_id":"..."}]
+```
+
+**Direct Azure Table Storage query (Python):**
+```python
+from azure.data.tables import TableServiceClient
+from azure.identity import DefaultAzureCredential
+
+client = TableServiceClient(
+    endpoint="https://<storage-account>.table.core.windows.net",
+    credential=DefaultAzureCredential(),
+).get_table_client("ragfeedback")
+
+# All thumbs-down ratings in the last 7 days
+import time
+week_ago = int(time.time()) - 7 * 86400
+entities = client.query_entities(
+    "rating eq 'down' and created_at ge @ts",
+    parameters={"ts": week_ago},
+)
+for e in entities:
+    print(e["session_id"], e["comment"])
+```
+
+**Azure Portal:** Storage account → Tables → `ragfeedback` → Query entities.
+
+### Feeding Feedback into Evaluation
+
+Use thumbs-down sessions to identify weak spots:
+
+1. Retrieve all `rating = "down"` records using the query above.
+2. For each `session_id`, call `GET /history/{session_id}` to recover the full conversation.
+3. Extract the `(question, answer)` pairs and add them to `evals/ground_truth.jsonl` with a corrected reference answer.
+4. Re-run `python evals/evaluate.py` — the new pairs act as regression tests for the exact queries your users found unhelpful.
+
+This closes the loop: real user signal → ground truth → automated quality gate.
+
+---
+
 ## Safety Evaluation
 
 ### Two Modes
