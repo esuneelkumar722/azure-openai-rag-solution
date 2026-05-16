@@ -192,7 +192,7 @@ Open `http://localhost:5173` — the chat interface is ready.
 | **Search index migration** | [Index Migration Guide](docs/migration.md) — blue-green schema changes with zero downtime via aliases |
 | **Advanced RAG techniques** | [Advanced RAG](docs/advanced-rag.md) — HyDE, CRAG, Multi-Query, Contextual Retrieval, Parent-Child: when and why |
 | **Production hardening** | [Production Hardening](docs/production-hardening.md) — rate limiting, context budget, content safety, semantic cache |
-| **Auth, groups & ACL** | [Authentication](docs/authentication.md) — JWT, app registrations (step-by-step), OIDC, ACL |
+| **Auth, groups & ACL** | [Authentication](docs/authentication.md) — JWT, app registrations (step-by-step), OIDC, ACL, **local testing without Azure services** |
 | **Deploying to Azure** | [Deployment Guide](docs/deployment.md) — Terraform, CI/CD, OIDC bootstrap, rollback |
 | **CI/CD pipeline** | [CI/CD Pipeline](docs/cicd-pipeline.md) — 7-job workflow, OIDC bootstrap, feature flags, rollback |
 | **Frontend internals** | [Frontend Guide](docs/frontend.md) — React bootstrap, NDJSON streaming, i18n, component reference |
