@@ -186,4 +186,4 @@ class Settings(BaseSettings):
     environment: str = "dev"
 
 
-settings = Settings()
+settings = Settings()  # type: ignore[call-arg]  # pydantic-settings reads required fields from env/.env file

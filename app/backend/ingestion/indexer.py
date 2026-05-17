@@ -42,28 +42,28 @@ async def ensure_index(index_client: SearchIndexClient, index_name: str) -> None
         pass
 
     fields = [
-        SimpleField(name=IndexFields.ID, type=SearchFieldDataType.String, key=True),
+        SimpleField(name=IndexFields.ID, type=SearchFieldDataType.STRING, key=True),
         # content = child text (128 tokens) when parent-child is on; full chunk otherwise.
         # This is the text that gets embedded — kept small for retrieval precision.
-        SearchableField(name=IndexFields.CONTENT, type=SearchFieldDataType.String),
+        SearchableField(name=IndexFields.CONTENT, type=SearchFieldDataType.STRING),
         # parent_content = full 512-token parent passage used for LLM generation.
         # Empty string for documents ingested without use_parent_child_chunking.
         # Stored but not embedded — the child's content embedding handles retrieval.
-        SearchableField(name=IndexFields.PARENT_CONTENT, type=SearchFieldDataType.String),
+        SearchableField(name=IndexFields.PARENT_CONTENT, type=SearchFieldDataType.STRING),
         SearchableField(
             name=IndexFields.TITLE,
-            type=SearchFieldDataType.String,
+            type=SearchFieldDataType.STRING,
             filterable=True,
         ),
-        SimpleField(name=IndexFields.SOURCE_URL, type=SearchFieldDataType.String),
+        SimpleField(name=IndexFields.SOURCE_URL, type=SearchFieldDataType.STRING),
         SimpleField(
             name=IndexFields.PAGE_NUMBER,
-            type=SearchFieldDataType.Int32,
+            type=SearchFieldDataType.INT32,
             filterable=True,
         ),
         SimpleField(
             name=IndexFields.USER_ID,
-            type=SearchFieldDataType.String,
+            type=SearchFieldDataType.STRING,
             filterable=True,
         ),
         # Group-based ACL: list of Azure AD group IDs allowed to access this chunk.
@@ -71,12 +71,12 @@ async def ensure_index(index_client: SearchIndexClient, index_name: str) -> None
         # Filter: groups/any(g: g eq '{group-id}')
         SearchField(
             name=IndexFields.GROUPS,
-            type=SearchFieldDataType.Collection(SearchFieldDataType.String),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[misc]
             filterable=True,
         ),
         SearchField(
             name=IndexFields.EMBEDDING,
-            type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[misc]
             vector_search_dimensions=EMBEDDING_DIMENSIONS,
             vector_search_profile_name="hnsw-profile",
         ),
@@ -224,7 +224,7 @@ async def delete_chunks_by_title(search_client: SearchClient, title: str) -> int
     # controlled. Without odata_quote, a value like  x' or title ne ''  would
     # match every chunk in the index and wipe the entire search backend.
     from models.search import odata_quote
-    results = search_client.search(
+    results = await search_client.search(
         search_text="*",
         filter=f"title eq '{odata_quote(title)}'",
         select=[IndexFields.ID],

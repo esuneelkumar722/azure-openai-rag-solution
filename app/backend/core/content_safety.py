@@ -77,17 +77,18 @@ async def check_text(
             AnalyzeTextOptions(text=truncated, categories=_CATEGORIES)
         )
         for item in response.categories_analysis:
-            if item.severity >= block_threshold:
+            severity = item.severity if item.severity is not None else 0
+            if severity >= block_threshold:
                 logger.warning(
                     "Content Safety blocked request: category=%s severity=%d threshold=%d",
                     item.category,
-                    item.severity,
+                    severity,
                     block_threshold,
                 )
                 return ContentSafetyResult(
                     is_safe=False,
                     flagged_category=str(item.category),
-                    severity=item.severity,
+                    severity=severity,
                 )
         return ContentSafetyResult(is_safe=True)
 

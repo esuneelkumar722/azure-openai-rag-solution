@@ -107,7 +107,8 @@ class ChunkContextualizer:
                     temperature=0,
                     max_completion_tokens=60,  # one sentence is enough
                 )
-                context_sentence = response.choices[0].message.content.strip()
+                content = response.choices[0].message.content
+                context_sentence = content.strip() if content else ""
             except Exception as exc:
                 # If the LLM call fails for any chunk, keep the original text
                 # rather than failing the whole ingestion.

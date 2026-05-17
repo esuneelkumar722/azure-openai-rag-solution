@@ -2,7 +2,9 @@ import datetime
 import logging
 from typing import Annotated
 
+from chat_history.cosmos import CosmosConversationStore
 from core.authentication import UserContext, get_current_user
+from core.config import Settings
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from models.chat import Message
@@ -22,7 +24,7 @@ class DeleteResponse(BaseModel):
     turns_deleted: int
 
 
-async def _verify_session_owner(store: object, session_id: str, user: UserContext, settings: object) -> None:
+async def _verify_session_owner(store: CosmosConversationStore, session_id: str, user: UserContext, settings: Settings) -> None:
     """
     Ensures the authenticated user owns the requested session.
     Skipped when authentication is off (user_id is empty).

@@ -2,7 +2,11 @@ import logging
 from dataclasses import dataclass, field
 
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
-from azure.ai.documentintelligence.models import AnalyzeDocumentRequest, DocumentTable
+from azure.ai.documentintelligence.models import (
+    AnalyzeDocumentRequest,
+    AnalyzeResult,
+    DocumentTable,
+)
 from ingestion.models import DocumentPage
 from ingestion.retry import with_retry
 
@@ -38,7 +42,7 @@ class DocumentParser:
         figures is empty when the document has no detected figures.
         Retries up to 3 times on transient Document Intelligence errors.
         """
-        async def _call() -> object:
+        async def _call() -> AnalyzeResult:
             poller = await self._client.begin_analyze_document(
                 "prebuilt-layout",
                 AnalyzeDocumentRequest(bytes_source=file_bytes),

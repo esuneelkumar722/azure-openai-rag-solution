@@ -197,7 +197,7 @@ def _rrf_merge(
                 result.reranker_score is not None
                 and (
                     best_result[result.id].reranker_score is None
-                    or result.reranker_score > best_result[result.id].reranker_score
+                    or result.reranker_score > best_result[result.id].reranker_score  # type: ignore[operator]
                 )
             ):
                 best_result[result.id] = result

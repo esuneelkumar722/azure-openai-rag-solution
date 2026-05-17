@@ -26,12 +26,11 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
+from core.authentication import AuthHelper, UserContext, get_current_user
+from core.config import settings
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-
-from core.authentication import AuthHelper, UserContext, get_current_user
-from core.config import settings
 
 
 @asynccontextmanager

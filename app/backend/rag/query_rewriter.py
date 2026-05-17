@@ -44,4 +44,5 @@ class QueryRewriter:
             max_completion_tokens=150,
         )
 
-        return response.choices[0].message.content.strip()
+        content = response.choices[0].message.content
+        return content.strip() if content else ""

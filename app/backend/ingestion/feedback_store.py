@@ -22,6 +22,7 @@ Why this matters for production:
 import logging
 import time
 
+from azure.core.credentials_async import AsyncTokenCredential
 from azure.data.tables.aio import TableServiceClient
 from pydantic import BaseModel
 
@@ -39,7 +40,7 @@ class FeedbackRecord(BaseModel):
 
 
 class FeedbackStore:
-    def __init__(self, storage_account: str, credential: object) -> None:
+    def __init__(self, storage_account: str, credential: AsyncTokenCredential) -> None:
         self._table = TableServiceClient(
             endpoint=f"https://{storage_account}.table.core.windows.net",
             credential=credential,

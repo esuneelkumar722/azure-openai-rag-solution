@@ -23,7 +23,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from azure.core.credentials import TokenCredential
+from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import ResourceNotFoundError
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.indexes.aio import SearchIndexClient
@@ -63,7 +63,7 @@ class SemanticCache:
         self,
         index_client: SearchIndexClient,
         search_endpoint: str,
-        credential: TokenCredential,
+        credential: AsyncTokenCredential,
         similarity_threshold: float,
         ttl_seconds: int,
     ) -> None:
@@ -90,18 +90,18 @@ class SemanticCache:
             pass
 
         fields = [
-            SimpleField(name="cache_id", type=SearchFieldDataType.String, key=True),
-            SimpleField(name="question", type=SearchFieldDataType.String),
-            SimpleField(name="response_text", type=SearchFieldDataType.String),
-            SimpleField(name="citations_json", type=SearchFieldDataType.String),
+            SimpleField(name="cache_id", type=SearchFieldDataType.STRING, key=True),
+            SimpleField(name="question", type=SearchFieldDataType.STRING),
+            SimpleField(name="response_text", type=SearchFieldDataType.STRING),
+            SimpleField(name="citations_json", type=SearchFieldDataType.STRING),
             SimpleField(
                 name="cached_at",
-                type=SearchFieldDataType.DateTimeOffset,
+                type=SearchFieldDataType.DATE_TIME_OFFSET,
                 filterable=True,
             ),
             SearchField(
                 name="question_embedding",
-                type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
+                type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[misc]
                 searchable=True,
                 vector_search_dimensions=EMBEDDING_DIMENSIONS,
                 vector_search_profile_name="cache-hnsw-profile",

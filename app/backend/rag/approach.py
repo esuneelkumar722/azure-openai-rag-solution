@@ -424,7 +424,7 @@ class RAGApproach:
 
                 stream = await self._openai.chat.completions.create(
                     model=self._settings.azure_openai_chat_deployment,
-                    messages=openai_messages,
+                    messages=openai_messages,  # type: ignore[arg-type]
                     temperature=overrides.temperature,
                     stream=True,
                     # Request token usage in the final stream chunk for App Insights tracking

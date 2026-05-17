@@ -60,6 +60,7 @@ class HyDEGenerator:
             max_completion_tokens=200,
         )
 
-        hypothetical = response.choices[0].message.content.strip()
+        content = response.choices[0].message.content
+        hypothetical = content.strip() if content else ""
         logger.debug("HyDE hypothetical for '%s': %s", question[:60], hypothetical[:100])
         return hypothetical

@@ -1,4 +1,5 @@
 import logging
+from typing import Annotated
 
 from core.authentication import UserContext, get_current_user
 from core.correlation import get_request_id
@@ -7,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from models.chat import ChatRequest
 from rag.approach import RAGApproach
-from typing import Annotated
 
 router = APIRouter()
 logger = logging.getLogger(__name__)

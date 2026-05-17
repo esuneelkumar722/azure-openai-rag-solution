@@ -87,8 +87,8 @@ async def _send_to_dlq(
 ) -> None:
     """Forward a poison message to the dead-letter queue and log the failure."""
     storage_account = settings.azure_storage_account
-    dlq_url = f"https://{storage_account}.queue.core.windows.net/{_FAILED_QUEUE_NAME}"
-    dlq_client = QueueClient(dlq_url, credential=credential)
+    account_url = f"https://{storage_account}.queue.core.windows.net"
+    dlq_client = QueueClient(account_url, queue_name=_FAILED_QUEUE_NAME, credential=credential)
     try:
         await dlq_client.send_message(message_content)
         logger.error(
@@ -108,10 +108,8 @@ async def _send_to_dlq(
 async def run() -> None:
     credential = DefaultAzureCredential()
 
-    queue_url = (
-        f"https://{settings.azure_storage_account}.queue.core.windows.net/{_QUEUE_NAME}"
-    )
-    queue_client = QueueClient(queue_url, credential=credential)
+    account_url = f"https://{settings.azure_storage_account}.queue.core.windows.net"
+    queue_client = QueueClient(account_url, queue_name=_QUEUE_NAME, credential=credential)
 
     # Receive exactly one message — KEDA already ensures one job per message
     message = None
@@ -132,7 +130,8 @@ async def run() -> None:
     # We forward to the DLQ after MAX_RETRIES failed attempts, meaning
     # dequeue_count will be MAX_RETRIES + 1 when we receive it here for the
     # last time and route it away.
-    if message.dequeue_count > _MAX_RETRIES:
+    dequeue_count = message.dequeue_count or 1
+    if dequeue_count > _MAX_RETRIES:
         # Try to extract blob_name so we can update the status store.
         # If parsing fails we still move the message — just without status update.
         blob_name_for_dlq: str | None = None
@@ -147,7 +146,7 @@ async def run() -> None:
             pass  # best-effort — DLQ routing proceeds regardless
 
         await _send_to_dlq(
-            queue_client, credential, message.content, blob_name_for_dlq, message.dequeue_count
+            queue_client, credential, message.content, blob_name_for_dlq, dequeue_count
         )
 
         # Update status store so the user sees "failed" instead of "processing" forever.

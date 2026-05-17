@@ -42,7 +42,10 @@ async def upload_document(
     if not settings.use_user_upload:
         raise HTTPException(status_code=403, detail="Document upload is not enabled.")
 
-    suffix = Path(file.filename or "").suffix.lower()
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Filename is required.")
+
+    suffix = Path(file.filename).suffix.lower()
     if suffix not in _ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,

@@ -22,6 +22,7 @@ import logging
 import time
 from enum import StrEnum
 
+from azure.core.credentials_async import AsyncTokenCredential
 from azure.core.exceptions import ResourceNotFoundError
 from azure.data.tables.aio import TableServiceClient
 
@@ -40,7 +41,7 @@ class IngestionStatus(StrEnum):
 class IngestionStatusStore:
     """Reads and writes ingestion status records to Azure Table Storage."""
 
-    def __init__(self, storage_account: str, credential: object) -> None:
+    def __init__(self, storage_account: str, credential: AsyncTokenCredential) -> None:
         self._table = TableServiceClient(
             endpoint=f"https://{storage_account}.table.core.windows.net",
             credential=credential,

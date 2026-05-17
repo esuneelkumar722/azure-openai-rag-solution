@@ -162,7 +162,7 @@ class IngestionPipeline:
                 xs = [p[0] * 72 for p in fig.polygon]
                 ys = [p[1] * 72 for p in fig.polygon]
                 rect = fitz.Rect(min(xs), min(ys), max(xs), max(ys))
-                clip = page.get_pixmap(clip=rect, dpi=150)
+                clip = page.get_pixmap(clip=rect, dpi=150)  # type: ignore[attr-defined]
                 figure_images.append((fig.page_number, clip.tobytes("png")))
             doc.close()
         except ImportError:

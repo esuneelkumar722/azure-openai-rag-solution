@@ -60,7 +60,8 @@ class MultiQueryGenerator:
             max_completion_tokens=300,
         )
 
-        raw = response.choices[0].message.content.strip()
+        content = response.choices[0].message.content
+        raw = content.strip() if content else ""
         variations = [line.strip() for line in raw.split("\n") if line.strip()][:n]
 
         logger.debug(
