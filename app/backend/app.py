@@ -26,7 +26,7 @@ _STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
 
 
-async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+async def _rate_limit_handler(_request: Request, _exc: Exception) -> JSONResponse:
     return JSONResponse(
         status_code=429,
         content={"detail": "Too many requests. Please slow down and try again."},
