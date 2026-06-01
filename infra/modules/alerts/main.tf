@@ -148,7 +148,7 @@ resource "azurerm_monitor_metric_alert" "container_app_restarts" {
 
   criteria {
     metric_namespace = "Microsoft.App/containerApps"
-    metric_name      = "Restarts"
+    metric_name      = "RestartCount"
     aggregation      = "Total"
     operator         = "GreaterThan"
     threshold        = 3
@@ -201,10 +201,10 @@ resource "azurerm_monitor_metric_alert" "storage_queue_depth" {
   name                = "alert-storage-queue-depth"
   resource_group_name = var.resource_group_name
   scopes              = ["${var.storage_account_id}/queueServices/default"]
-  description         = "Storage queue depth is non-zero on average over 15 minutes — ingestion DLQ may be filling."
+  description         = "Storage queue depth is non-zero on average over 1 hour — ingestion DLQ may be filling."
   severity            = 0
   frequency           = "PT5M"
-  window_size         = "PT15M"
+  window_size         = "PT1H"
   tags                = var.tags
 
   criteria {
