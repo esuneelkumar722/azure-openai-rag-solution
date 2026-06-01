@@ -428,7 +428,7 @@ jobs:
       # Fails the pipeline on CRITICAL or HIGH findings so vulnerable images
       # are never deployed. Trivy pulls from ACR using the active OIDC session.
       - name: Scan backend image for vulnerabilities
-        uses: aquasecurity/trivy-action@0.31.0
+        uses: aquasecurity/trivy-action@0.28.0
         with:
           image-ref: ${{ needs.terraform.outputs.acr_registry }}/backend:${{ github.sha }}
           format: table
@@ -437,7 +437,7 @@ jobs:
           severity: "CRITICAL,HIGH"
 
       - name: Scan ingestion job image for vulnerabilities
-        uses: aquasecurity/trivy-action@0.31.0
+        uses: aquasecurity/trivy-action@0.28.0
         with:
           image-ref: ${{ needs.terraform.outputs.acr_registry }}/ingestion-job:${{ github.sha }}
           format: table
