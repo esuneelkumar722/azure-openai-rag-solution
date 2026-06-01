@@ -403,9 +403,11 @@ describe("api", () => {
   describe("synthesizeSpeech", () => {
     it("returns audio blob", async () => {
       const blob = new Blob(["audio"], { type: "audio/mpeg" });
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-        new Response(blob, { status: 200 }),
-      );
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        blob: async () => blob,
+      } as unknown as Response);
 
       const result = await synthesizeSpeech("hello", "en-US-JennyNeural");
       expect(result).toBeInstanceOf(Blob);

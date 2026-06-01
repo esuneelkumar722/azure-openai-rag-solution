@@ -115,7 +115,7 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,cosmos]"
 
       - name: Lint with ruff
         run: ruff check app/backend tests
