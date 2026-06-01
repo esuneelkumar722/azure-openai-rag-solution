@@ -283,7 +283,14 @@ jobs:
           TF_VAR_azure_client_app_id:               ${{ vars.TF_AZURE_CLIENT_APP_ID               || ''      }}
           TF_VAR_azure_server_app_id:               ${{ vars.TF_AZURE_SERVER_APP_ID               || ''      }}
           TF_VAR_azure_tenant_id:                   ${{ vars.TF_AZURE_TENANT_ID                   || ''      }}
-        run: terraform apply -refresh-only -auto-approve
+        run: |
+          STATE_COUNT=$(terraform state list 2>/dev/null | wc -l || echo "0")
+          if [ "$STATE_COUNT" -gt "0" ]; then
+            echo "Existing state found ($STATE_COUNT resources) — refreshing."
+            terraform apply -refresh-only -auto-approve
+          else
+            echo "No existing state — skipping refresh (first run or post-destroy)."
+          fi
 
       - name: Terraform apply
         if: github.event.inputs.action == 'apply'
