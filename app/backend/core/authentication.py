@@ -91,7 +91,7 @@ class AuthHelper:
                 token,
                 signing_key.key,
                 algorithms=["RS256"],
-                audience=self._server_app_id,
+                audience=f"api://{self._server_app_id}",
                 options={"verify_exp": True},
             )
             user_id = payload.get("oid", "")

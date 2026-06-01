@@ -50,6 +50,9 @@ export async function chatStream(
     signal,
   });
 
+  if (res.status === 401) {
+    throw new Error("You must be signed in to chat. Please use the Sign in button above.");
+  }
   if (!res.ok || !res.body) {
     throw new Error(`Request failed with status ${res.status}`);
   }

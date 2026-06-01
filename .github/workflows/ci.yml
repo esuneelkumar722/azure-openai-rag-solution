@@ -575,6 +575,7 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_RESOURCE_GROUP: ${{ needs.terraform.outputs.container_app_rg }}
           AZURE_AI_PROJECT_NAME: ${{ needs.terraform.outputs.ai_project_name }}
+          AZURE_OPENAI_ENDPOINT: ${{ needs.terraform.outputs.openai_endpoint }}
         run: |
           python evals/safety_evaluate.py \
             --mode manual \

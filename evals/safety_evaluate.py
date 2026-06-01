@@ -90,34 +90,40 @@ def resolve_openai_connection(
     the connection has no metadata attached. The script logs both for traceability
     so CI runs surface exactly which model the evaluation ran against.
     """
-    from azure.ai.projects import AIProjectClient
+    try:
+        from azure.ai.projects import AIProjectClient
 
-    credential = DefaultAzureCredential()
+        credential = DefaultAzureCredential()
 
-    # include_credentials=False — the Hub stores no secret for this connection
-    # (authType=AAD). The DefaultAzureCredential above is what authenticates
-    # downstream calls to the resolved OpenAI endpoint.
-    project_client = AIProjectClient(
-        subscription_id=subscription_id,
-        resource_group_name=resource_group,
-        project_name=project_name,
-        credential=credential,
-    )
-    conn = project_client.connections.get(
-        connection_name=connection_name,
-        include_credentials=False,
-    )
-
-    endpoint = getattr(conn, "target", "") or getattr(conn, "endpoint_url", "")
-    metadata = getattr(conn, "metadata", {}) or {}
-    resource_id = metadata.get("ResourceId")
-
-    if not endpoint:
-        raise RuntimeError(
-            f"Hub connection '{connection_name}' has no target endpoint. "
-            f"Verify infra/modules/ai_foundry/main.tf has been applied with use_ai_project=true."
+        project_client = AIProjectClient(
+            subscription_id=subscription_id,
+            resource_group_name=resource_group,
+            project_name=project_name,
+            credential=credential,
         )
-    return endpoint, resource_id
+        conn = project_client.connections.get(
+            connection_name=connection_name,
+            include_credentials=False,
+        )
+
+        endpoint = getattr(conn, "target", "") or getattr(conn, "endpoint_url", "")
+        metadata = getattr(conn, "metadata", {}) or {}
+        resource_id = metadata.get("ResourceId")
+
+        if endpoint:
+            logger.info("Resolved OpenAI endpoint via Hub '%s': %s", connection_name, endpoint)
+            return endpoint, resource_id
+    except Exception as exc:
+        logger.warning("Hub connection lookup failed (%s) — falling back to AZURE_OPENAI_ENDPOINT.", exc)
+
+    # Fallback: use AZURE_OPENAI_ENDPOINT env var when Hub lookup is unavailable
+    fallback = os.environ.get("AZURE_OPENAI_ENDPOINT", "")
+    if not fallback:
+        raise RuntimeError(
+            "Could not resolve OpenAI endpoint from Hub connection and "
+            "AZURE_OPENAI_ENDPOINT is not set. Set one of these to proceed."
+        )
+    return fallback, None
 
 
 # ── Helper: call the live RAG endpoint ────────────────────────────────────────
