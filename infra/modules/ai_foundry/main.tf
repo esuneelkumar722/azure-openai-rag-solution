@@ -18,7 +18,7 @@ resource "azurerm_key_vault" "ai_foundry" {
   purge_protection_enabled   = var.environment == "prod"
   # RBAC authorization replaces legacy vault access policies with Azure IAM roles,
   # enabling Conditional Access, PIM, and consistent auditing across all resources.
-  enable_rbac_authorization  = true
+  rbac_authorization_enabled = true
   tags                       = var.tags
 
   # Deny-by-default firewall: even an attacker with a stolen identity token
