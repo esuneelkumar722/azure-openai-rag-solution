@@ -1,3 +1,7 @@
+locals {
+  redis_url_list = var.redis_url != "" ? [var.redis_url] : []
+}
+
 resource "azurerm_user_assigned_identity" "main" {
   name                = var.managed_identity_name
   location            = var.location
@@ -83,7 +87,7 @@ resource "azurerm_container_app" "backend" {
   # Redis connection string stored as a secret (not a plain env var) so it
   # does not appear in Container Apps environment variable listings.
   dynamic "secret" {
-    for_each = compact([var.redis_url])
+    for_each = local.redis_url_list
     content {
       name  = "redis-url"
       value = secret.value
@@ -123,7 +127,7 @@ resource "azurerm_container_app" "backend" {
 
       # Inject Redis URL via secretRef so the value stays masked in the portal.
       dynamic "env" {
-        for_each = compact([var.redis_url])
+        for_each = local.redis_url_list
         content {
           name        = "REDIS_URL"
           secret_name = "redis-url"

@@ -1,3 +1,7 @@
+locals {
+  webhook_url_list = var.alert_webhook_url != "" ? [var.alert_webhook_url] : []
+}
+
 resource "azurerm_monitor_action_group" "main" {
   name                = var.action_group_name
   resource_group_name = var.resource_group_name
@@ -21,7 +25,7 @@ resource "azurerm_monitor_action_group" "main" {
   # Production deployments typically route Sev-1 alerts here for on-call paging
   # while keeping email for lower-severity warnings.
   dynamic "webhook_receiver" {
-    for_each = compact([var.alert_webhook_url])
+    for_each = local.webhook_url_list
     content {
       name                    = "webhook-primary"
       service_uri             = webhook_receiver.value
