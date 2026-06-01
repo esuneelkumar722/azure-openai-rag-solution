@@ -33,6 +33,8 @@ module "monitoring" {
   document_intelligence_account_id = module.document_intelligence.account_id
   cosmos_account_id                = try(module.cosmos[0].cosmos_account_id, "")
   redis_account_id                 = try(module.redis[0].account_id, "")
+  use_cosmos                       = var.use_chat_history_cosmos
+  use_redis                        = var.use_redis_rate_limit
 }
 
 module "storage" {
@@ -458,4 +460,5 @@ module "alerts" {
   container_app_id   = module.container_apps.app_id
   cosmos_account_id  = try(module.cosmos[0].cosmos_account_id, "")
   storage_account_id = module.storage.storage_account_id
+  use_cosmos         = var.use_chat_history_cosmos
 }

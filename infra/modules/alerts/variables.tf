@@ -46,7 +46,13 @@ variable "container_app_id" {
 variable "cosmos_account_id" {
   type        = string
   default     = ""
-  description = "Cosmos DB account resource ID. Empty = skip Cosmos alerts."
+  description = "Cosmos DB account resource ID."
+}
+
+variable "use_cosmos" {
+  type        = bool
+  default     = false
+  description = "Set to true when Cosmos DB is provisioned so the throttling alert is created."
 }
 
 variable "storage_account_id" {

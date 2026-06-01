@@ -26,7 +26,7 @@ resource "azurerm_application_insights" "main" {
 # ─────────────────────────────────────────────────────────────────────────────
 
 resource "azurerm_monitor_diagnostic_setting" "openai" {
-  count                      = var.openai_account_id != "" ? 1 : 0
+  count                      = 1
   name                       = "diag-openai"
   target_resource_id         = var.openai_account_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
@@ -37,7 +37,7 @@ resource "azurerm_monitor_diagnostic_setting" "openai" {
 }
 
 resource "azurerm_monitor_diagnostic_setting" "search" {
-  count                      = var.search_service_id != "" ? 1 : 0
+  count                      = 1
   name                       = "diag-search"
   target_resource_id         = var.search_service_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
@@ -47,7 +47,7 @@ resource "azurerm_monitor_diagnostic_setting" "search" {
 }
 
 resource "azurerm_monitor_diagnostic_setting" "storage_blob" {
-  count                      = var.storage_account_blob_id != "" ? 1 : 0
+  count                      = 1
   name                       = "diag-storage-blob"
   target_resource_id         = var.storage_account_blob_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
@@ -59,7 +59,7 @@ resource "azurerm_monitor_diagnostic_setting" "storage_blob" {
 }
 
 resource "azurerm_monitor_diagnostic_setting" "document_intelligence" {
-  count                      = var.document_intelligence_account_id != "" ? 1 : 0
+  count                      = 1
   name                       = "diag-doc-intel"
   target_resource_id         = var.document_intelligence_account_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
@@ -71,7 +71,7 @@ resource "azurerm_monitor_diagnostic_setting" "document_intelligence" {
 # DataPlaneRequests logs every read/write with RU cost and status code — essential for
 # diagnosing throttling (429) and unexpected latency on conversation history operations.
 resource "azurerm_monitor_diagnostic_setting" "cosmos" {
-  count                      = var.cosmos_account_id != "" ? 1 : 0
+  count                      = var.use_cosmos ? 1 : 0
   name                       = "diag-cosmos"
   target_resource_id         = var.cosmos_account_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
@@ -83,7 +83,7 @@ resource "azurerm_monitor_diagnostic_setting" "cosmos" {
 # Redis diagnostic setting — provisioned only when use_redis_rate_limit=true.
 # Basic C0 has no log categories; only metrics are available for this tier.
 resource "azurerm_monitor_diagnostic_setting" "redis" {
-  count                      = var.redis_account_id != "" ? 1 : 0
+  count                      = var.use_redis ? 1 : 0
   name                       = "diag-redis"
   target_resource_id         = var.redis_account_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id

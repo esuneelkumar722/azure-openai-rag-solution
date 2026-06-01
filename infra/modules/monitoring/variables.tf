@@ -36,5 +36,15 @@ variable "cosmos_account_id" {
 variable "redis_account_id" {
   type        = string
   default     = ""
-  description = "Resource ID of the Redis Cache account. Empty = skip (use_redis_rate_limit=false)."
+  description = "Resource ID of the Redis Cache account."
+}
+
+variable "use_cosmos" {
+  type    = bool
+  default = false
+}
+
+variable "use_redis" {
+  type    = bool
+  default = false
 }

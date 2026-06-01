@@ -44,7 +44,7 @@ resource "azurerm_monitor_action_group" "main" {
 # Cosmos DB throttling — fires when 429 responses spike. Indicates the
 # serverless throughput ceiling is being hit or a partition is hot.
 resource "azurerm_monitor_metric_alert" "cosmos_throttling" {
-  count               = var.cosmos_account_id != "" ? 1 : 0
+  count               = var.use_cosmos ? 1 : 0
   name                = "alert-cosmos-throttling"
   resource_group_name = var.resource_group_name
   scopes              = [var.cosmos_account_id]
@@ -76,7 +76,7 @@ resource "azurerm_monitor_metric_alert" "cosmos_throttling" {
 # Azure AI Search throttling — fires when queries are being rejected for
 # capacity. Indicates the Search SKU needs more replicas or partitions.
 resource "azurerm_monitor_metric_alert" "search_throttling" {
-  count               = var.search_service_id != "" ? 1 : 0
+  count               = 1
   name                = "alert-search-throttling"
   resource_group_name = var.resource_group_name
   scopes              = [var.search_service_id]
@@ -103,7 +103,7 @@ resource "azurerm_monitor_metric_alert" "search_throttling" {
 # OpenAI deployment. Catches quota exhaustion, regional outages, or a
 # misconfigured deployment.
 resource "azurerm_monitor_metric_alert" "openai_server_errors" {
-  count               = var.openai_account_id != "" ? 1 : 0
+  count               = 1
   name                = "alert-openai-server-errors"
   resource_group_name = var.resource_group_name
   scopes              = [var.openai_account_id]
@@ -136,7 +136,7 @@ resource "azurerm_monitor_metric_alert" "openai_server_errors" {
 # replicas more than 3 times in 10 minutes. Usually points at a startup
 # crash, OOM, or readiness probe misconfiguration.
 resource "azurerm_monitor_metric_alert" "container_app_restarts" {
-  count               = var.container_app_id != "" ? 1 : 0
+  count               = 1
   name                = "alert-containerapp-restarts"
   resource_group_name = var.resource_group_name
   scopes              = [var.container_app_id]
@@ -163,7 +163,7 @@ resource "azurerm_monitor_metric_alert" "container_app_restarts" {
 # errors to clients. Complements the restart alert by catching the cases
 # where the app stays up but degrades.
 resource "azurerm_monitor_metric_alert" "container_app_5xx" {
-  count               = var.container_app_id != "" ? 1 : 0
+  count               = 1
   name                = "alert-containerapp-5xx"
   resource_group_name = var.resource_group_name
   scopes              = [var.container_app_id]
@@ -197,7 +197,7 @@ resource "azurerm_monitor_metric_alert" "container_app_5xx" {
 # DLQ is the primary signal; healthy queues drain to zero within minutes,
 # so a non-zero average means messages are accumulating.
 resource "azurerm_monitor_metric_alert" "storage_queue_depth" {
-  count               = var.storage_account_id != "" ? 1 : 0
+  count               = 1
   name                = "alert-storage-queue-depth"
   resource_group_name = var.resource_group_name
   scopes              = ["${var.storage_account_id}/queueServices/default"]
