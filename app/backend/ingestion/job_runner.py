@@ -185,7 +185,7 @@ async def run() -> None:
             return
 
         # Subject format: /blobServices/default/containers/documents/blobs/filename.pdf
-        subject: str = event.get("subject", "")
+        subject = event.get("subject", "")
         if "/blobs/" in subject:
             blob_name = subject.split("/blobs/", 1)[1]
     except Exception as exc:

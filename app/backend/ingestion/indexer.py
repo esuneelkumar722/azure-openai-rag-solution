@@ -71,12 +71,12 @@ async def ensure_index(index_client: SearchIndexClient, index_name: str) -> None
         # Filter: groups/any(g: g eq '{group-id}')
         SearchField(
             name=IndexFields.GROUPS,
-            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[misc]
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[operator]
             filterable=True,
         ),
         SearchField(
             name=IndexFields.EMBEDDING,
-            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[misc]
+            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[operator]
             vector_search_dimensions=EMBEDDING_DIMENSIONS,
             vector_search_profile_name="hnsw-profile",
         ),

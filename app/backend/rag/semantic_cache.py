@@ -101,7 +101,7 @@ class SemanticCache:
             ),
             SearchField(
                 name="question_embedding",
-                type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[misc]
+                type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[operator]
                 searchable=True,
                 vector_search_dimensions=EMBEDDING_DIMENSIONS,
                 vector_search_profile_name="cache-hnsw-profile",

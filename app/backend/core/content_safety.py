@@ -29,7 +29,7 @@ from azure.core.exceptions import HttpResponseError
 
 logger = logging.getLogger(__name__)
 
-_CATEGORIES = [
+_CATEGORIES: list[str | TextCategory] = [
     TextCategory.HATE,
     TextCategory.SELF_HARM,
     TextCategory.SEXUAL,

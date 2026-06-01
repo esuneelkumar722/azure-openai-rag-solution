@@ -422,7 +422,7 @@ class RAGApproach:
                     for m in budget.history + current_messages
                 ]
 
-                stream = await self._openai.chat.completions.create(
+                stream = await self._openai.chat.completions.create(  # type: ignore[call-overload]
                     model=self._settings.azure_openai_chat_deployment,
                     messages=openai_messages,  # type: ignore[arg-type]
                     temperature=overrides.temperature,

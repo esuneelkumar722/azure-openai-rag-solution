@@ -1,6 +1,6 @@
 import uvicorn
 
-from app import create_app
+from app import create_app  # type: ignore[attr-defined]
 
 app = create_app()
 
