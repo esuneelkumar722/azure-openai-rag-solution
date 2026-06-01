@@ -59,8 +59,8 @@ resource "azurerm_container_app_environment" "main" {
   log_analytics_workspace_id     = var.log_analytics_workspace_id
   # When a VNet is provisioned, the environment runs inside the Container Apps subnet.
   # null = default Azure-managed networking (no VNet).
-  infrastructure_subnet_id       = var.infrastructure_subnet_id
-  internal_load_balancer_enabled = var.infrastructure_subnet_id != null ? true : false
+  infrastructure_subnet_id       = var.infrastructure_subnet_id != null ? var.infrastructure_subnet_id : null
+  internal_load_balancer_enabled = var.infrastructure_subnet_id != null ? true : null
   tags                           = var.tags
 }
 
