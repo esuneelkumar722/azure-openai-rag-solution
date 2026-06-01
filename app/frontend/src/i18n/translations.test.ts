@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { LANGUAGES, TRANSLATIONS } from "./translations";
-import type { LanguageCode, TranslationKey } from "./translations";
+import type { TranslationKey } from "./translations";
 
 describe("translations", () => {
   // Collect all keys from the English translation as the reference set

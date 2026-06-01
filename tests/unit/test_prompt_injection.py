@@ -6,7 +6,6 @@ No Azure services needed — pure regex pattern matching.
 
 from core.prompt_injection import check_prompt_injection
 
-
 # ── Should be BLOCKED ────────────────────────────────────────────────────────
 
 def test_ignore_previous_instructions_blocked():

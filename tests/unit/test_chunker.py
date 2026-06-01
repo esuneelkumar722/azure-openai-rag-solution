@@ -1,10 +1,10 @@
 
 from ingestion.chunker import (
-    CHILD_CHUNK_TOKENS,
-    PARENT_CHUNK_TOKENS,
     _ENCODING,
+    CHILD_CHUNK_TOKENS,
     MAX_CHUNK_TOKENS,
     OVERLAP_TOKENS,
+    PARENT_CHUNK_TOKENS,
     chunk_pages,
 )
 from ingestion.models import DocumentPage
