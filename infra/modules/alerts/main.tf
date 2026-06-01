@@ -143,7 +143,7 @@ resource "azurerm_monitor_metric_alert" "container_app_restarts" {
   description         = "Backend Container App restarted more than 3 times in 10 minutes."
   severity            = 0
   frequency           = "PT5M"
-  window_size         = "PT10M"
+  window_size         = "PT15M"
   tags                = var.tags
 
   criteria {
