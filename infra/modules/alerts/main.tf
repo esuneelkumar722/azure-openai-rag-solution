@@ -21,7 +21,7 @@ resource "azurerm_monitor_action_group" "main" {
   # Production deployments typically route Sev-1 alerts here for on-call paging
   # while keeping email for lower-severity warnings.
   dynamic "webhook_receiver" {
-    for_each = var.alert_webhook_url != "" ? toset(["enabled"]) : toset([])
+    for_each = var.alert_webhook_url != "" ? { "once" = true } : {}
     content {
       name                    = "webhook-primary"
       service_uri             = var.alert_webhook_url
