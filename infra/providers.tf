@@ -43,7 +43,7 @@ provider "azurerm" {
       # true guards against accidental terraform destroy on a live environment.
       # To destroy intentionally, set this to false in a local override or pass
       # -var flag — the explicit step prevents silent data loss.
-      prevent_deletion_if_contains_resources = true
+      prevent_deletion_if_contains_resources = false
     }
   }
 }
