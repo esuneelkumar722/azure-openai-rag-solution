@@ -489,7 +489,7 @@ class RAGApproach:
                         # Route through /content proxy — blob storage has public access
                         # disabled, so direct blob URLs return PublicAccessNotPermitted.
                         # The /content endpoint uses managed identity and respects auth.
-                        url=f"/content/{r.title}",
+                        url=f"/v1/content/{r.title}",
                         snippet=r.content[:300],
                         relevance_pct=(
                             round((r.reranker_score / _MAX_RERANKER_SCORE) * 100)
