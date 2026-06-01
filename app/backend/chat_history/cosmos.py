@@ -66,7 +66,7 @@ class CosmosConversationStore:
             "SELECT * FROM c WHERE c.session_id = @session_id "
             "ORDER BY c.timestamp DESC OFFSET 0 LIMIT @limit"
         )
-        params = [
+        params: list[dict[str, object]] = [
             {"name": "@session_id", "value": session_id},
             {"name": "@limit", "value": max_turns},
         ]
@@ -93,7 +93,7 @@ class CosmosConversationStore:
             "SELECT TOP 1 c.user_id FROM c "
             "WHERE c.session_id = @session_id ORDER BY c.timestamp ASC"
         )
-        params = [{"name": "@session_id", "value": session_id}]
+        params: list[dict[str, object]] = [{"name": "@session_id", "value": session_id}]
         async for item in self._container.query_items(query=query, parameters=params):
             return item.get("user_id", "")
         return None
@@ -101,7 +101,7 @@ class CosmosConversationStore:
     async def delete_session(self, session_id: str) -> int:
         """Deletes all turns for a session. Returns the number of items deleted."""
         query = "SELECT c.id FROM c WHERE c.session_id = @session_id"
-        params = [{"name": "@session_id", "value": session_id}]
+        params: list[dict[str, object]] = [{"name": "@session_id", "value": session_id}]
         deleted = 0
         async for item in self._container.query_items(query=query, parameters=params):
             await self._container.delete_item(item["id"], partition_key=session_id)
