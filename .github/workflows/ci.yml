@@ -279,6 +279,10 @@ jobs:
           TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
           TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
           TF_VAR_openai_api_version:                ${{ vars.TF_OPENAI_API_VERSION                || '2024-10-21' }}
+          TF_VAR_use_authentication:                ${{ vars.TF_USE_AUTHENTICATION                || 'false' }}
+          TF_VAR_azure_client_app_id:               ${{ vars.TF_AZURE_CLIENT_APP_ID               || ''      }}
+          TF_VAR_azure_server_app_id:               ${{ vars.TF_AZURE_SERVER_APP_ID               || ''      }}
+          TF_VAR_azure_tenant_id:                   ${{ vars.TF_AZURE_TENANT_ID                   || ''      }}
         run: terraform apply -refresh-only -auto-approve
 
       - name: Terraform apply
@@ -309,6 +313,10 @@ jobs:
           TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
           TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
           TF_VAR_openai_api_version:                ${{ vars.TF_OPENAI_API_VERSION                || '2024-10-21' }}
+          TF_VAR_use_authentication:                ${{ vars.TF_USE_AUTHENTICATION                || 'false' }}
+          TF_VAR_azure_client_app_id:               ${{ vars.TF_AZURE_CLIENT_APP_ID               || ''      }}
+          TF_VAR_azure_server_app_id:               ${{ vars.TF_AZURE_SERVER_APP_ID               || ''      }}
+          TF_VAR_azure_tenant_id:                   ${{ vars.TF_AZURE_TENANT_ID                   || ''      }}
         run: terraform apply -auto-approve
 
       - name: Terraform destroy
@@ -339,6 +347,10 @@ jobs:
           TF_VAR_use_private_endpoints:             ${{ vars.TF_USE_PRIVATE_ENDPOINTS             || 'false' }}
           TF_VAR_conversation_ttl_seconds:          ${{ vars.TF_CONVERSATION_TTL_SECONDS          || '-1'    }}
           TF_VAR_openai_api_version:                ${{ vars.TF_OPENAI_API_VERSION                || '2024-10-21' }}
+          TF_VAR_use_authentication:                ${{ vars.TF_USE_AUTHENTICATION                || 'false' }}
+          TF_VAR_azure_client_app_id:               ${{ vars.TF_AZURE_CLIENT_APP_ID               || ''      }}
+          TF_VAR_azure_server_app_id:               ${{ vars.TF_AZURE_SERVER_APP_ID               || ''      }}
+          TF_VAR_azure_tenant_id:                   ${{ vars.TF_AZURE_TENANT_ID                   || ''      }}
         run: terraform destroy -auto-approve
 
       - name: Capture terraform outputs
