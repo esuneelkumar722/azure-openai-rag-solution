@@ -83,10 +83,10 @@ resource "azurerm_container_app" "backend" {
   # Redis connection string stored as a secret (not a plain env var) so it
   # does not appear in Container Apps environment variable listings.
   dynamic "secret" {
-    for_each = var.redis_url != "" ? { "once" = true } : {}
+    for_each = var.redis_url != "" ? { "0" = var.redis_url } : {}
     content {
       name  = "redis-url"
-      value = var.redis_url
+      value = secret.value
     }
   }
 
@@ -123,7 +123,7 @@ resource "azurerm_container_app" "backend" {
 
       # Inject Redis URL via secretRef so the value stays masked in the portal.
       dynamic "env" {
-        for_each = var.redis_url != "" ? { "once" = true } : {}
+        for_each = var.redis_url != "" ? { "0" = var.redis_url } : {}
         content {
           name        = "REDIS_URL"
           secret_name = "redis-url"
