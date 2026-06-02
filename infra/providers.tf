@@ -24,8 +24,8 @@ terraform {
   # This resource group is created ONCE by the bootstrap script and is NEVER
   # managed or destroyed by Terraform — it survives terraform destroy.
   backend "azurerm" {
-    resource_group_name  = "rg-aoairag-bootstrap"
-    storage_account_name = "staoairagdev5vqomw"
+    resource_group_name  = "rg-aoairag-bootstrap"  # ← Replace with your bootstrap RG name
+    storage_account_name = "staoairagdev5vqomw"    # ← Replace with your unique storage account name (run bootstrap script first)
     container_name       = "tfstate"
     key                  = "aoairag.tfstate"
     use_azuread_auth     = true
