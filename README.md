@@ -1,4 +1,4 @@
-# Azure OpenAI RAG Solution
+# knowledge-retrieval-platform old Name: Azure OpenAI RAG Solution
 
 **Ask questions in plain English. Get answers grounded in your documents.**
 
