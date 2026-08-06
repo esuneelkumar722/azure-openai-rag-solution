@@ -1,8 +1,8 @@
-# Azure OpenAI RAG Solution
+# Knowledge Retrieval Platform
 
 **Ask questions in plain English. Get answers grounded in your documents.**
 
-This is a production-grade enterprise Retrieval-Augmented Generation (RAG) platform built entirely on Azure. You bring your documents — PDFs, Word files, spreadsheets, presentations. The system ingests them, understands their content, and lets your team ask questions as naturally as they would to a colleague.
+This is an enterprise Retrieval-Augmented Generation (RAG) platform built entirely on Azure. You bring your documents — PDFs, Word files, spreadsheets, presentations. The system ingests them, understands their content, and lets your team ask questions as naturally as they would to a colleague.
 
 Unlike a simple chatbot that answers from its training data, this system **only answers from your documents**. Every response cites the exact source passages that were used. If the answer is not in your documents, the system says so instead of making something up.
 
